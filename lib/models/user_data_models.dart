@@ -1,0 +1,263 @@
+/// Learning state persisted in `user_data.db` -> `word_progress.status`.
+enum WordLearningStatus {
+  unlearned('未学'),
+  learning('学习中'),
+  mastered('已掌握'),
+  slashed('已斩');
+
+  const WordLearningStatus(this.dbValue);
+
+  final String dbValue;
+
+  static WordLearningStatus fromDbValue(String? value) {
+    return switch (value) {
+      '学习中' => WordLearningStatus.learning,
+      '已掌握' => WordLearningStatus.mastered,
+      '已斩' => WordLearningStatus.slashed,
+      _ => WordLearningStatus.unlearned,
+    };
+  }
+}
+
+/// Per-word FSRS scheduling and mastery progress (`word_progress` table).
+class WordProgress {
+  const WordProgress({
+    required this.wordId,
+    this.stability = 0.0,
+    this.difficulty = 0.0,
+    this.dueDate,
+    this.reps = 0,
+    this.lapses = 0,
+    this.status = WordLearningStatus.unlearned,
+    this.isStarred = false,
+    required this.updatedAt,
+  });
+
+  final int wordId;
+  final double stability;
+  final double difficulty;
+  final DateTime? dueDate;
+  final int reps;
+  final int lapses;
+  final WordLearningStatus status;
+  final bool isStarred;
+  final DateTime updatedAt;
+
+  WordProgress copyWith({
+    double? stability,
+    double? difficulty,
+    DateTime? dueDate,
+    bool clearDueDate = false,
+    int? reps,
+    int? lapses,
+    WordLearningStatus? status,
+    bool? isStarred,
+    DateTime? updatedAt,
+  }) {
+    return WordProgress(
+      wordId: wordId,
+      stability: stability ?? this.stability,
+      difficulty: difficulty ?? this.difficulty,
+      dueDate: clearDueDate ? null : (dueDate ?? this.dueDate),
+      reps: reps ?? this.reps,
+      lapses: lapses ?? this.lapses,
+      status: status ?? this.status,
+      isStarred: isStarred ?? this.isStarred,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  factory WordProgress.fromMap(Map<String, Object?> map) {
+    final dueRaw = map['due_date'] as String?;
+    final updatedRaw = map['updated_at'] as String?;
+    return WordProgress(
+      wordId: (map['word_id'] as int?) ?? 0,
+      stability: ((map['stability'] as num?) ?? 0.0).toDouble(),
+      difficulty: ((map['difficulty'] as num?) ?? 0.0).toDouble(),
+      dueDate: (dueRaw != null && dueRaw.isNotEmpty)
+          ? DateTime.tryParse(dueRaw)
+          : null,
+      reps: (map['reps'] as int?) ?? 0,
+      lapses: (map['lapses'] as int?) ?? 0,
+      status: WordLearningStatus.fromDbValue(map['status'] as String?),
+      isStarred: ((map['is_starred'] as int?) ?? 0) != 0,
+      updatedAt: (updatedRaw != null ? DateTime.tryParse(updatedRaw) : null) ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'word_id': wordId,
+        'stability': stability,
+        'difficulty': difficulty,
+        'due_date': dueDate?.toUtc().toIso8601String(),
+        'reps': reps,
+        'lapses': lapses,
+        'status': status.dbValue,
+        'is_starred': isStarred ? 1 : 0,
+        'updated_at': updatedAt.toUtc().toIso8601String(),
+      };
+}
+
+/// Daily check-in and learning statistics (`daily_logs` table).
+class DailyLog {
+  const DailyLog({
+    required this.dateStr,
+    this.checkedIn = false,
+    this.goalReached = false,
+    this.newCount = 0,
+    this.reviewCount = 0,
+  });
+
+  /// Date string in `YYYY-MM-DD` format (primary key).
+  final String dateStr;
+  final bool checkedIn;
+  final bool goalReached;
+  final int newCount;
+  final int reviewCount;
+
+  DailyLog copyWith({
+    bool? checkedIn,
+    bool? goalReached,
+    int? newCount,
+    int? reviewCount,
+  }) {
+    return DailyLog(
+      dateStr: dateStr,
+      checkedIn: checkedIn ?? this.checkedIn,
+      goalReached: goalReached ?? this.goalReached,
+      newCount: newCount ?? this.newCount,
+      reviewCount: reviewCount ?? this.reviewCount,
+    );
+  }
+
+  factory DailyLog.fromMap(Map<String, Object?> map) {
+    return DailyLog(
+      dateStr: (map['date_str'] as String?) ?? '',
+      checkedIn: ((map['checked_in'] as int?) ?? 0) != 0,
+      goalReached: ((map['goal_reached'] as int?) ?? 0) != 0,
+      newCount: (map['new_count'] as int?) ?? 0,
+      reviewCount: (map['review_count'] as int?) ?? 0,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'date_str': dateStr,
+        'checked_in': checkedIn ? 1 : 0,
+        'goal_reached': goalReached ? 1 : 0,
+        'new_count': newCount,
+        'review_count': reviewCount,
+      };
+}
+
+/// User-created custom vocabulary entry (`custom_words` table).
+class CustomWord {
+  const CustomWord({
+    this.id,
+    required this.word,
+    required this.wordLower,
+    this.phonetic = '',
+    this.translation = '',
+    this.exampleSentence = '',
+    this.note = '',
+    this.sourceWordId,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final int? id;
+  final String word;
+  final String wordLower;
+  final String phonetic;
+  final String translation;
+  final String exampleSentence;
+  final String note;
+
+  /// Optional reference to `vocab.db` -> `words.id` if imported from built-in dictionary.
+  final int? sourceWordId;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  CustomWord copyWith({
+    int? id,
+    String? word,
+    String? wordLower,
+    String? phonetic,
+    String? translation,
+    String? exampleSentence,
+    String? note,
+    int? sourceWordId,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) {
+    return CustomWord(
+      id: id ?? this.id,
+      word: word ?? this.word,
+      wordLower: wordLower ?? this.wordLower,
+      phonetic: phonetic ?? this.phonetic,
+      translation: translation ?? this.translation,
+      exampleSentence: exampleSentence ?? this.exampleSentence,
+      note: note ?? this.note,
+      sourceWordId: sourceWordId ?? this.sourceWordId,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  factory CustomWord.fromMap(Map<String, Object?> map) {
+    final createdRaw = map['created_at'] as String?;
+    final updatedRaw = map['updated_at'] as String?;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    return CustomWord(
+      id: map['id'] as int?,
+      word: (map['word'] as String?) ?? '',
+      wordLower: (map['word_lower'] as String?) ?? '',
+      phonetic: (map['phonetic'] as String?) ?? '',
+      translation: (map['translation'] as String?) ?? '',
+      exampleSentence: (map['example_sentence'] as String?) ?? '',
+      note: (map['note'] as String?) ?? '',
+      sourceWordId: map['source_word_id'] as int?,
+      createdAt: (createdRaw != null ? DateTime.tryParse(createdRaw) : null) ??
+          epoch,
+      updatedAt: (updatedRaw != null ? DateTime.tryParse(updatedRaw) : null) ??
+          epoch,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'word': word,
+        'word_lower': wordLower,
+        'phonetic': phonetic,
+        'translation': translation,
+        'example_sentence': exampleSentence,
+        'note': note,
+        'source_word_id': sourceWordId,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'updated_at': updatedAt.toUtc().toIso8601String(),
+      };
+}
+
+/// Aggregated learning progress counts for a specific wordbook.
+class BookProgressStats {
+  const BookProgressStats({
+    required this.bookId,
+    required this.totalWords,
+    required this.unlearnedCount,
+    required this.learningCount,
+    required this.masteredCount,
+    required this.slashedCount,
+  });
+
+  final String bookId;
+  final int totalWords;
+  final int unlearnedCount;
+  final int learningCount;
+  final int masteredCount;
+  final int slashedCount;
+
+  int get completedCount => masteredCount + slashedCount;
+
+  double get progressRatio =>
+      totalWords == 0 ? 0.0 : completedCount / totalWords;
+}

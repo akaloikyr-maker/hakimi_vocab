@@ -1,0 +1,876 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../models/user_data_models.dart';
+import '../models/vocab_models.dart';
+
+/// Singleton database service managing:
+/// 1. Read-only offline vocabulary database (`vocab.db`) copied from
+///    `assets/db/vocab.db` on first launch or whenever `metadata.schema_version`
+///    upgrades.
+/// 2. Independent read-write user data database (`user_data.db`) storing
+///    `word_progress`, `daily_logs`, and `custom_words` so dictionary updates
+///    never overwrite user learning history.
+class DatabaseHelper {
+  DatabaseHelper._();
+
+  static final DatabaseHelper instance = DatabaseHelper._();
+
+  static const String vocabAssetPath = 'assets/db/vocab.db';
+  static const String vocabDbFileName = 'vocab.db';
+  static const String userDbFileName = 'user_data.db';
+
+  /// Expected schema version bundled in `assets/db/vocab.db` (`metadata.schema_version`).
+  static const int expectedVocabSchemaVersion = 2;
+
+  /// SQLite schema version of `user_data.db`.
+  static const int userDbVersion = 1;
+
+  static const String _prefVocabSchemaVersion = 'vocab_db_schema_version';
+  static const String _prefVocabBuiltAt = 'vocab_db_built_at';
+  static const String _prefLastCheckedAppBuild = 'vocab_db_last_app_build';
+
+  static const int _sqlChunkSize = 500;
+
+  Database? _vocabDb;
+  Database? _userDb;
+  Future<void>? _initFuture;
+
+  /// Ensures both `vocab.db` and `user_data.db` are initialized and ready.
+  Future<void> initialize() {
+    return _initFuture ??= _initializeInternal().catchError((Object error) {
+      _initFuture = null;
+      throw error;
+    });
+  }
+
+  Future<Database> get vocabDatabase async {
+    await initialize();
+    return _vocabDb!;
+  }
+
+  Future<Database> get userDatabase async {
+    await initialize();
+    return _userDb!;
+  }
+
+  Future<void> _initializeInternal() async {
+    final dbDir = await getDatabasesPath();
+    await Directory(dbDir).create(recursive: true);
+
+    final vocabPath = p.join(dbDir, vocabDbFileName);
+    final userPath = p.join(dbDir, userDbFileName);
+
+    await _syncVocabDatabaseFromAsset(vocabPath);
+
+    _vocabDb = await openDatabase(
+      vocabPath,
+      readOnly: true,
+    );
+
+    _userDb = await openDatabase(
+      userPath,
+      version: userDbVersion,
+      onCreate: _onCreateUserDb,
+      onUpgrade: _onUpgradeUserDb,
+    );
+  }
+
+  /// Copies `assets/db/vocab.db` to [vocabPath] on first launch or whenever
+  /// `metadata.schema_version` (or `built_at` on app update) has upgraded.
+  Future<void> _syncVocabDatabaseFromAsset(String vocabPath) async {
+    final prefs = await SharedPreferences.getInstance();
+    final localFile = File(vocabPath);
+    final currentAppBuild = await _resolveAppBuildSignature();
+
+    if (!await localFile.exists()) {
+      await _copyAssetAtomically(vocabPath);
+      await _recordSyncedVocabMetadata(vocabPath, prefs, currentAppBuild);
+      return;
+    }
+
+    final localMeta = await _tryReadMetadataFromFile(vocabPath);
+    final localSchemaVersion = localMeta?.schemaVersion ?? 0;
+
+    // Force upgrade immediately if the local copy is corrupt or older than expected.
+    if (localMeta == null || localSchemaVersion < expectedVocabSchemaVersion) {
+      await _copyAssetAtomically(vocabPath);
+      await _recordSyncedVocabMetadata(vocabPath, prefs, currentAppBuild);
+      return;
+    }
+
+    // When the installed app build changes, inspect the bundled asset's
+    // `metadata.schema_version` and `built_at` so future asset bumps auto-sync
+    // even before the Dart constant is updated.
+    final lastCheckedAppBuild = prefs.getString(_prefLastCheckedAppBuild);
+    if (currentAppBuild != null && currentAppBuild != lastCheckedAppBuild) {
+      final stagingPath = '$vocabPath.staging';
+      try {
+        await _writeAssetToFile(stagingPath);
+        final bundledMeta = await _tryReadMetadataFromFile(stagingPath);
+        final bundledSchemaVersion = bundledMeta?.schemaVersion ?? 0;
+        final localBuiltAt =
+            localMeta.builtAt.isNotEmpty ? localMeta.builtAt : (prefs.getString(_prefVocabBuiltAt) ?? '');
+        final bundledBuiltAt = bundledMeta?.builtAt ?? '';
+
+        final shouldReplace = bundledMeta != null &&
+            (bundledSchemaVersion > localSchemaVersion ||
+                (bundledSchemaVersion >= localSchemaVersion &&
+                    bundledBuiltAt.isNotEmpty &&
+                    bundledBuiltAt != localBuiltAt));
+
+        if (shouldReplace) {
+          await _replaceFile(stagingPath, vocabPath);
+          await _recordSyncedVocabMetadata(vocabPath, prefs, currentAppBuild);
+        } else {
+          await _deleteFileIfExists(stagingPath);
+          await prefs.setString(_prefLastCheckedAppBuild, currentAppBuild);
+        }
+      } catch (_) {
+        await _deleteFileIfExists(stagingPath);
+        rethrow;
+      }
+    }
+  }
+
+  Future<String?> _resolveAppBuildSignature() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return '${info.version}+${info.buildNumber}';
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<void> _copyAssetAtomically(String targetPath) async {
+    final tmpPath = '$targetPath.tmp';
+    try {
+      await _writeAssetToFile(tmpPath);
+      await _replaceFile(tmpPath, targetPath);
+    } catch (_) {
+      await _deleteFileIfExists(tmpPath);
+      rethrow;
+    }
+  }
+
+  Future<void> _writeAssetToFile(String destinationPath) async {
+    final data = await rootBundle.load(vocabAssetPath);
+    final bytes = data.buffer.asUint8List(
+      data.offsetInBytes,
+      data.lengthInBytes,
+    );
+    final file = File(destinationPath);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes, flush: true);
+  }
+
+  Future<void> _replaceFile(String sourcePath, String targetPath) async {
+    final targetFile = File(targetPath);
+    if (await targetFile.exists()) {
+      await targetFile.delete();
+    }
+    await File(sourcePath).rename(targetPath);
+  }
+
+  Future<void> _deleteFileIfExists(String path) async {
+    final file = File(path);
+    if (await file.exists()) {
+      await file.delete();
+    }
+  }
+
+  Future<VocabMetadata?> _tryReadMetadataFromFile(String dbPath) async {
+    Database? db;
+    try {
+      db = await openDatabase(dbPath, readOnly: true);
+      final rows = await db.query('metadata', columns: ['key', 'value']);
+      if (rows.isEmpty) return null;
+      return VocabMetadata.fromRows(rows);
+    } on DatabaseException {
+      return null;
+    } finally {
+      await db?.close();
+    }
+  }
+
+  Future<void> _recordSyncedVocabMetadata(
+    String vocabPath,
+    SharedPreferences prefs,
+    String? appBuild,
+  ) async {
+    final meta = await _tryReadMetadataFromFile(vocabPath);
+    if (meta != null) {
+      await prefs.setInt(_prefVocabSchemaVersion, meta.schemaVersion);
+      await prefs.setString(_prefVocabBuiltAt, meta.builtAt);
+    }
+    if (appBuild != null) {
+      await prefs.setString(_prefLastCheckedAppBuild, appBuild);
+    }
+  }
+
+  Future<void> _onCreateUserDb(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE word_progress (
+        word_id INTEGER PRIMARY KEY,
+        stability REAL NOT NULL DEFAULT 0.0,
+        difficulty REAL NOT NULL DEFAULT 0.0,
+        due_date TEXT,
+        reps INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT '未学'
+          CHECK (status IN ('未学', '学习中', '已掌握', '已斩')),
+        is_starred INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute(
+      'CREATE INDEX idx_word_progress_status_due '
+      'ON word_progress(status, due_date)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_word_progress_starred '
+      'ON word_progress(is_starred, updated_at)',
+    );
+
+    await db.execute('''
+      CREATE TABLE daily_logs (
+        date_str TEXT PRIMARY KEY,
+        checked_in INTEGER NOT NULL DEFAULT 0,
+        goal_reached INTEGER NOT NULL DEFAULT 0,
+        new_count INTEGER NOT NULL DEFAULT 0,
+        review_count INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE custom_words (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        word TEXT NOT NULL,
+        word_lower TEXT NOT NULL UNIQUE,
+        phonetic TEXT NOT NULL DEFAULT '',
+        translation TEXT NOT NULL DEFAULT '',
+        example_sentence TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        source_word_id INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute(
+      'CREATE INDEX idx_custom_words_updated '
+      'ON custom_words(updated_at DESC)',
+    );
+  }
+
+  Future<void> _onUpgradeUserDb(
+    Database db,
+    int oldVersion,
+    int newVersion,
+  ) async {
+    // Reserved for future user_data.db schema migrations without losing user data.
+  }
+
+  /// Closes both open SQLite handles.
+  Future<void> close() async {
+    await _vocabDb?.close();
+    await _userDb?.close();
+    _vocabDb = null;
+    _userDb = null;
+    _initFuture = null;
+  }
+
+  // ===========================================================================
+  // Read-only vocabulary queries (`vocab.db`: metadata, books, book_words, words)
+  // ===========================================================================
+
+  /// Reads all entries from `metadata`.
+  Future<VocabMetadata> getMetadata() async {
+    final db = await vocabDatabase;
+    final rows = await db.query('metadata', columns: ['key', 'value']);
+    return VocabMetadata.fromRows(rows);
+  }
+
+  /// Reads integer `metadata.schema_version`.
+  Future<int> getVocabSchemaVersion() async {
+    final meta = await getMetadata();
+    return meta.schemaVersion;
+  }
+
+  /// Lists all books ordered by `sort_order ASC`, optionally filtered by [category].
+  Future<List<VocabBook>> getAllBooks({String? category}) async {
+    final db = await vocabDatabase;
+    final rows = await db.query(
+      'books',
+      where: category != null ? 'category = ?' : null,
+      whereArgs: category != null ? [category] : null,
+      orderBy: 'sort_order ASC',
+    );
+    return rows.map(VocabBook.fromMap).toList(growable: false);
+  }
+
+  /// Fetches a single wordbook by [bookId] (e.g. `'cet46_core'`, `'cet4'`, `'cet6'`).
+  Future<VocabBook?> getBookById(String bookId) async {
+    final db = await vocabDatabase;
+    final rows = await db.query(
+      'books',
+      where: 'id = ?',
+      whereArgs: [bookId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return VocabBook.fromMap(rows.first);
+  }
+
+  /// Fetches a single word by primary key `words.id`.
+  Future<WordEntry?> getWordById(int wordId) async {
+    final db = await vocabDatabase;
+    final rows = await db.query(
+      'words',
+      where: 'id = ?',
+      whereArgs: [wordId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return WordEntry.fromMap(rows.first);
+  }
+
+  /// Exact case-insensitive lookup by `words.word_lower`.
+  Future<WordEntry?> getWordByText(String word) async {
+    final normalized = word.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final db = await vocabDatabase;
+    final rows = await db.query(
+      'words',
+      where: 'word_lower = ?',
+      whereArgs: [normalized],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return WordEntry.fromMap(rows.first);
+  }
+
+  /// Batch-fetches words by [wordIds], preserving the requested order.
+  Future<List<WordEntry>> getWordsByIds(List<int> wordIds) async {
+    if (wordIds.isEmpty) return const [];
+    final db = await vocabDatabase;
+    final byId = <int, WordEntry>{};
+
+    for (var i = 0; i < wordIds.length; i += _sqlChunkSize) {
+      final chunk = wordIds.sublist(
+        i,
+        (i + _sqlChunkSize).clamp(0, wordIds.length),
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.query(
+        'words',
+        where: 'id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final row in rows) {
+        final entry = WordEntry.fromMap(row);
+        byId[entry.id] = entry;
+      }
+    }
+
+    return [
+      for (final id in wordIds)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+  }
+
+  /// Paginated words belonging to [bookId], ordered by `book_words.word_rank ASC`.
+  Future<List<WordEntry>> getBookWords(
+    String bookId, {
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final db = await vocabDatabase;
+    final rows = await db.rawQuery(
+      '''
+      SELECT w.*, bw.word_rank
+      FROM book_words bw
+      INNER JOIN words w ON w.id = bw.word_id
+      WHERE bw.book_id = ?
+      ORDER BY bw.word_rank ASC
+      LIMIT ? OFFSET ?
+      ''',
+      [bookId, limit, offset],
+    );
+    return rows.map(WordEntry.fromMap).toList(growable: false);
+  }
+
+  /// Returns all `word_id`s in [bookId] ordered by `word_rank ASC`.
+  Future<List<int>> getBookWordIds(String bookId) async {
+    final db = await vocabDatabase;
+    final rows = await db.query(
+      'book_words',
+      columns: ['word_id'],
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'word_rank ASC',
+    );
+    return rows.map((r) => r['word_id'] as int).toList(growable: false);
+  }
+
+  /// Searches English headwords (exact/prefix prioritized) and Chinese translations.
+  Future<List<WordEntry>> searchWords(String query, {int limit = 30}) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final db = await vocabDatabase;
+    final lower = trimmed.toLowerCase();
+    final isAsciiEnglish = RegExp(r'^[a-zA-Z\-\s]+$').hasMatch(trimmed);
+
+    if (isAsciiEnglish) {
+      final rows = await db.rawQuery(
+        '''
+        SELECT *
+        FROM words
+        WHERE word_lower LIKE ?
+        ORDER BY
+          CASE WHEN word_lower = ? THEN 0 ELSE 1 END,
+          LENGTH(word_lower) ASC,
+          CASE WHEN frq > 0 THEN frq ELSE 999999 END ASC
+        LIMIT ?
+        ''',
+        ['$lower%', lower, limit],
+      );
+      return rows.map(WordEntry.fromMap).toList(growable: false);
+    }
+
+    final rows = await db.query(
+      'words',
+      where: 'translation LIKE ? OR word_lower LIKE ?',
+      whereArgs: ['%$trimmed%', '%$lower%'],
+      orderBy: 'CASE WHEN frq > 0 THEN frq ELSE 999999 END ASC',
+      limit: limit,
+    );
+    return rows.map(WordEntry.fromMap).toList(growable: false);
+  }
+
+  /// Fallback random distractors when a word's precomputed `distractors_json` is empty.
+  Future<List<WordDistractor>> getRandomDistractors(
+    int excludeWordId, {
+    String? bookId,
+    int count = 3,
+  }) async {
+    final db = await vocabDatabase;
+    final List<Map<String, Object?>> rows;
+    if (bookId != null && bookId.isNotEmpty) {
+      rows = await db.rawQuery(
+        '''
+        SELECT w.word, w.translation, w.definition
+        FROM book_words bw
+        INNER JOIN words w ON w.id = bw.word_id
+        WHERE bw.book_id = ?
+          AND w.id != ?
+          AND (w.translation != '' OR w.definition != '')
+        ORDER BY RANDOM()
+        LIMIT ?
+        ''',
+        [bookId, excludeWordId, count],
+      );
+    } else {
+      rows = await db.rawQuery(
+        '''
+        SELECT word, translation, definition
+        FROM words
+        WHERE id != ?
+          AND (translation != '' OR definition != '')
+        ORDER BY RANDOM()
+        LIMIT ?
+        ''',
+        [excludeWordId, count],
+      );
+    }
+
+    return rows.map((row) {
+      final trans = (row['translation'] as String?) ?? '';
+      final defn = (row['definition'] as String?) ?? '';
+      final brief = trans.isNotEmpty
+          ? trans.split('\n').first.trim()
+          : defn.split('\n').first.trim();
+      return WordDistractor(
+        word: (row['word'] as String?) ?? '',
+        translation: brief,
+      );
+    }).toList(growable: false);
+  }
+
+  // ===========================================================================
+  // User learning progress (`user_data.db` -> `word_progress`)
+  // ===========================================================================
+
+  Future<WordProgress?> getWordProgress(int wordId) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'word_progress',
+      where: 'word_id = ?',
+      whereArgs: [wordId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return WordProgress.fromMap(rows.first);
+  }
+
+  Future<Map<int, WordProgress>> getWordProgressMap(List<int> wordIds) async {
+    if (wordIds.isEmpty) return const {};
+    final db = await userDatabase;
+    final result = <int, WordProgress>{};
+
+    for (var i = 0; i < wordIds.length; i += _sqlChunkSize) {
+      final chunk = wordIds.sublist(
+        i,
+        (i + _sqlChunkSize).clamp(0, wordIds.length),
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.query(
+        'word_progress',
+        where: 'word_id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final row in rows) {
+        final progress = WordProgress.fromMap(row);
+        result[progress.wordId] = progress;
+      }
+    }
+    return result;
+  }
+
+  Future<void> upsertWordProgress(WordProgress progress) async {
+    final db = await userDatabase;
+    await db.insert(
+      'word_progress',
+      progress.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> setWordStarred(int wordId, bool isStarred) async {
+    final now = DateTime.now().toUtc();
+    final existing = await getWordProgress(wordId);
+    final updated = existing != null
+        ? existing.copyWith(isStarred: isStarred, updatedAt: now)
+        : WordProgress(
+            wordId: wordId,
+            isStarred: isStarred,
+            updatedAt: now,
+          );
+    await upsertWordProgress(updated);
+  }
+
+  Future<void> setWordStatus(int wordId, WordLearningStatus status) async {
+    final now = DateTime.now().toUtc();
+    final existing = await getWordProgress(wordId);
+    final updated = existing != null
+        ? existing.copyWith(status: status, updatedAt: now)
+        : WordProgress(
+            wordId: wordId,
+            status: status,
+            updatedAt: now,
+          );
+    await upsertWordProgress(updated);
+  }
+
+  /// Queries words currently in `'学习中'` state whose `due_date <= now`.
+  Future<List<WordProgress>> getDueWordProgress({
+    DateTime? now,
+    int? limit,
+  }) async {
+    final db = await userDatabase;
+    final cutoff = (now ?? DateTime.now()).toUtc().toIso8601String();
+    final rows = await db.query(
+      'word_progress',
+      where: 'status = ? AND due_date IS NOT NULL AND due_date <= ?',
+      whereArgs: [WordLearningStatus.learning.dbValue, cutoff],
+      orderBy: 'due_date ASC',
+      limit: limit,
+    );
+    return rows.map(WordProgress.fromMap).toList(growable: false);
+  }
+
+  Future<List<int>> getStarredWordIds({int? limit, int offset = 0}) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'word_progress',
+      columns: ['word_id'],
+      where: 'is_starred = 1',
+      orderBy: 'updated_at DESC',
+      limit: limit,
+      offset: offset,
+    );
+    return rows.map((r) => r['word_id'] as int).toList(growable: false);
+  }
+
+  /// Computes progress statistics for [bookId] across `vocab.db` and `user_data.db`.
+  Future<BookProgressStats> getBookProgressStats(String bookId) async {
+    final wordIds = await getBookWordIds(bookId);
+    final total = wordIds.length;
+    if (total == 0) {
+      return BookProgressStats(
+        bookId: bookId,
+        totalWords: 0,
+        unlearnedCount: 0,
+        learningCount: 0,
+        masteredCount: 0,
+        slashedCount: 0,
+      );
+    }
+
+    final progressMap = await getWordProgressMap(wordIds);
+    var learning = 0;
+    var mastered = 0;
+    var slashed = 0;
+
+    for (final progress in progressMap.values) {
+      switch (progress.status) {
+        case WordLearningStatus.learning:
+          learning++;
+        case WordLearningStatus.mastered:
+          mastered++;
+        case WordLearningStatus.slashed:
+          slashed++;
+        case WordLearningStatus.unlearned:
+          break;
+      }
+    }
+
+    final unlearned = total - learning - mastered - slashed;
+    return BookProgressStats(
+      bookId: bookId,
+      totalWords: total,
+      unlearnedCount: unlearned < 0 ? 0 : unlearned,
+      learningCount: learning,
+      masteredCount: mastered,
+      slashedCount: slashed,
+    );
+  }
+
+  /// Fetches up to [limit] unlearned words from [bookId] in `word_rank` order.
+  Future<List<WordEntry>> getNextNewWordsForBook(
+    String bookId, {
+    int limit = 20,
+  }) async {
+    if (limit <= 0) return const [];
+    final allBookWordIds = await getBookWordIds(bookId);
+    if (allBookWordIds.isEmpty) return const [];
+
+    final progressMap = await getWordProgressMap(allBookWordIds);
+    final unlearnedIds = <int>[];
+    for (final id in allBookWordIds) {
+      final progress = progressMap[id];
+      if (progress == null || progress.status == WordLearningStatus.unlearned) {
+        unlearnedIds.add(id);
+        if (unlearnedIds.length >= limit) break;
+      }
+    }
+    return getWordsByIds(unlearnedIds);
+  }
+
+  // ===========================================================================
+  // Daily study logs (`user_data.db` -> `daily_logs`)
+  // ===========================================================================
+
+  /// Formats a [DateTime] into `YYYY-MM-DD` for `daily_logs.date_str`.
+  static String formatDateStr(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  Future<DailyLog?> getDailyLog(String dateStr) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'daily_logs',
+      where: 'date_str = ?',
+      whereArgs: [dateStr],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return DailyLog.fromMap(rows.first);
+  }
+
+  Future<void> upsertDailyLog(DailyLog log) async {
+    final db = await userDatabase;
+    await db.insert(
+      'daily_logs',
+      log.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Atomically increments daily new/review counters and optionally updates flags.
+  Future<DailyLog> incrementDailyCounts(
+    String dateStr, {
+    int addNew = 0,
+    int addReview = 0,
+    bool? checkedIn,
+    bool? goalReached,
+  }) async {
+    final db = await userDatabase;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'daily_logs',
+        where: 'date_str = ?',
+        whereArgs: [dateStr],
+        limit: 1,
+      );
+      final existing = rows.isEmpty
+          ? DailyLog(dateStr: dateStr)
+          : DailyLog.fromMap(rows.first);
+      final updated = existing.copyWith(
+        newCount: existing.newCount + addNew,
+        reviewCount: existing.reviewCount + addReview,
+        checkedIn: checkedIn ?? existing.checkedIn,
+        goalReached: goalReached ?? existing.goalReached,
+      );
+      await txn.insert(
+        'daily_logs',
+        updated.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      return updated;
+    });
+  }
+
+  Future<List<DailyLog>> getDailyLogsRange(
+    String startDateStr,
+    String endDateStr,
+  ) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'daily_logs',
+      where: 'date_str >= ? AND date_str <= ?',
+      whereArgs: [startDateStr, endDateStr],
+      orderBy: 'date_str ASC',
+    );
+    return rows.map(DailyLog.fromMap).toList(growable: false);
+  }
+
+  /// Counts consecutive checked-in days ending at [today] (or yesterday if not yet checked in today).
+  Future<int> getCheckedInStreak({DateTime? today}) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'daily_logs',
+      columns: ['date_str'],
+      where: 'checked_in = 1',
+      orderBy: 'date_str DESC',
+    );
+    if (rows.isEmpty) return 0;
+
+    final checkedSet = rows.map((r) => r['date_str'] as String).toSet();
+    final base = today ?? DateTime.now();
+    var cursor = DateTime(base.year, base.month, base.day);
+    if (!checkedSet.contains(formatDateStr(cursor))) {
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
+
+    var streak = 0;
+    while (checkedSet.contains(formatDateStr(cursor))) {
+      streak++;
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
+    return streak;
+  }
+
+  // ===========================================================================
+  // Custom notebook (`user_data.db` -> `custom_words`)
+  // ===========================================================================
+
+  Future<List<CustomWord>> getAllCustomWords({
+    int? limit,
+    int offset = 0,
+  }) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'custom_words',
+      orderBy: 'updated_at DESC',
+      limit: limit,
+      offset: offset,
+    );
+    return rows.map(CustomWord.fromMap).toList(growable: false);
+  }
+
+  Future<List<CustomWord>> searchCustomWords(
+    String query, {
+    int limit = 30,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return getAllCustomWords(limit: limit);
+    final db = await userDatabase;
+    final lower = trimmed.toLowerCase();
+    final rows = await db.query(
+      'custom_words',
+      where: 'word_lower LIKE ? OR translation LIKE ? OR note LIKE ?',
+      whereArgs: ['%$lower%', '%$trimmed%', '%$trimmed%'],
+      orderBy: 'updated_at DESC',
+      limit: limit,
+    );
+    return rows.map(CustomWord.fromMap).toList(growable: false);
+  }
+
+  /// Inserts or updates a custom word (deduplicated by `word_lower`).
+  Future<int> upsertCustomWord(CustomWord customWord) async {
+    final db = await userDatabase;
+    final normalizedLower = customWord.word.trim().toLowerCase();
+    final now = DateTime.now().toUtc();
+
+    final existing = await db.query(
+      'custom_words',
+      columns: ['id', 'created_at'],
+      where: 'word_lower = ?',
+      whereArgs: [normalizedLower],
+      limit: 1,
+    );
+
+    if (existing.isNotEmpty) {
+      final id = existing.first['id'] as int;
+      final createdAt = DateTime.tryParse(
+            (existing.first['created_at'] as String?) ?? '',
+          ) ??
+          customWord.createdAt;
+      final updated = customWord.copyWith(
+        id: id,
+        word: customWord.word.trim(),
+        wordLower: normalizedLower,
+        createdAt: createdAt,
+        updatedAt: now,
+      );
+      await db.update(
+        'custom_words',
+        updated.toMap(),
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return id;
+    }
+
+    final toInsert = customWord.copyWith(
+      word: customWord.word.trim(),
+      wordLower: normalizedLower,
+      createdAt: customWord.createdAt,
+      updatedAt: now,
+    );
+    return db.insert('custom_words', toInsert.toMap());
+  }
+
+  Future<int> deleteCustomWord(int id) async {
+    final db = await userDatabase;
+    return db.delete(
+      'custom_words',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+}
