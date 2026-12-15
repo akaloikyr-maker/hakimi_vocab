@@ -35,6 +35,14 @@ class DatabaseHelper {
   static const String _prefVocabSchemaVersion = 'vocab_db_schema_version';
   static const String _prefVocabBuiltAt = 'vocab_db_built_at';
   static const String _prefLastCheckedAppBuild = 'vocab_db_last_app_build';
+  static const String _prefSelectedBookId = 'hakimi_selected_book_id';
+  static const String _prefDailyNewGoal = 'hakimi_daily_new_goal';
+
+  /// Default active wordbook ID bound on first launch.
+  static const String defaultBookId = 'cet46_core';
+
+  /// Default daily new-word study goal.
+  static const int defaultDailyNewGoal = 20;
 
   static const int _sqlChunkSize = 500;
 
@@ -429,7 +437,7 @@ class DatabaseHelper {
 
     final db = await vocabDatabase;
     final lower = trimmed.toLowerCase();
-    final isAsciiEnglish = RegExp(r'^[a-zA-Z\-\s]+$').hasMatch(trimmed);
+    final isAsciiEnglish = RegExp(r"^[a-zA-Z\-\s']+$").hasMatch(trimmed);
 
     if (isAsciiEnglish) {
       final rows = await db.rawQuery(
@@ -871,6 +879,189 @@ class DatabaseHelper {
       'custom_words',
       where: 'id = ?',
       whereArgs: [id],
+    );
+  }
+
+  // ===========================================================================
+  // Preferences, home dashboard helpers & notebook shortcuts
+  // ===========================================================================
+
+  /// Returns the currently selected wordbook ID, defaulting to [defaultBookId].
+  Future<String> getSelectedBookId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString(_prefSelectedBookId);
+    if (stored != null && stored.isNotEmpty) {
+      return stored;
+    }
+    return defaultBookId;
+  }
+
+  /// Persists the currently active wordbook ID.
+  Future<void> setSelectedBookId(String bookId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefSelectedBookId, bookId);
+  }
+
+  /// Returns the user's daily new-word goal, defaulting to [defaultDailyNewGoal].
+  Future<int> getDailyNewGoal() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getInt(_prefDailyNewGoal);
+    if (stored != null && stored > 0) {
+      return stored;
+    }
+    return defaultDailyNewGoal;
+  }
+
+  /// Persists the user's daily new-word goal.
+  Future<void> setDailyNewGoal(int goal) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefDailyNewGoal, goal.clamp(5, 200));
+  }
+
+  /// Counts words in [bookId] currently due for review (`status = '学习中'` and `due_date <= now`).
+  Future<int> getDueReviewCountForBook(String bookId, {DateTime? now}) async {
+    final bookWordIds = await getBookWordIds(bookId);
+    if (bookWordIds.isEmpty) return 0;
+
+    final dueRows = await getDueWordProgress(now: now);
+    if (dueRows.isEmpty) return 0;
+
+    final bookIdSet = bookWordIds.toSet();
+    var count = 0;
+    for (final row in dueRows) {
+      if (bookIdSet.contains(row.wordId)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /// Performs an idempotent check-in for [today] in `daily_logs`.
+  /// If already checked in today, no duplicate write occurs.
+  Future<CheckInResult> checkInToday({DateTime? today}) async {
+    final base = today ?? DateTime.now();
+    final dateStr = formatDateStr(base);
+    final existing = await getDailyLog(dateStr);
+
+    if (existing != null && existing.checkedIn) {
+      final streak = await getCheckedInStreak(today: base);
+      return CheckInResult(
+        dailyLog: existing,
+        streakDays: streak,
+        newlyCheckedIn: false,
+      );
+    }
+
+    final updated = await incrementDailyCounts(dateStr, checkedIn: true);
+    final streak = await getCheckedInStreak(today: base);
+    return CheckInResult(
+      dailyLog: updated,
+      streakDays: streak,
+      newlyCheckedIn: true,
+    );
+  }
+
+  /// Returns the subset of [wordIds] currently starred in the user's notebook.
+  Future<Set<int>> getStarredWordIdsIn(List<int> wordIds) async {
+    if (wordIds.isEmpty) return const {};
+    final map = await getWordProgressMap(wordIds);
+    return {
+      for (final entry in map.entries)
+        if (entry.value.isStarred) entry.key,
+    };
+  }
+
+  /// Toggles a dictionary [WordEntry] in/out of the user's notebook (`word_progress.is_starred`
+  /// synchronized with `custom_words` for future notebook features).
+  /// Returns `true` if the word is now in the notebook, `false` if removed.
+  Future<bool> toggleDictionaryNotebookWord(WordEntry entry) async {
+    final existing = await getWordProgress(entry.id);
+    final nextStarred = !(existing?.isStarred ?? false);
+    await setWordStarred(entry.id, nextStarred);
+
+    final db = await userDatabase;
+    if (nextStarred) {
+      final now = DateTime.now().toUtc();
+      final phonetic = entry.phoneticUs.isNotEmpty
+          ? entry.phoneticUs
+          : entry.phoneticUk;
+      final firstSentence = entry.sentences.isNotEmpty
+          ? '${entry.sentences.first.en}\n${entry.sentences.first.cn}'.trim()
+          : '';
+      await upsertCustomWord(
+        CustomWord(
+          word: entry.word,
+          wordLower: entry.wordLower.isNotEmpty
+              ? entry.wordLower
+              : entry.word.trim().toLowerCase(),
+          phonetic: phonetic,
+          translation: entry.translation,
+          exampleSentence: firstSentence,
+          sourceWordId: entry.id,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    } else {
+      await db.delete(
+        'custom_words',
+        where: 'source_word_id = ? OR word_lower = ?',
+        whereArgs: [entry.id, entry.word.trim().toLowerCase()],
+      );
+    }
+
+    return nextStarred;
+  }
+
+  /// Aggregates check-in and learning statistics across `user_data.db`.
+  Future<UserStudyStats> getUserStudyStats({DateTime? today}) async {
+    final db = await userDatabase;
+    final streak = await getCheckedInStreak(today: today);
+
+    final checkedDaysResult = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM daily_logs WHERE checked_in = 1',
+    );
+    final totalCheckedInDays =
+        (checkedDaysResult.first['cnt'] as int?) ?? 0;
+
+    final statusRows = await db.rawQuery(
+      'SELECT status, COUNT(*) AS cnt FROM word_progress GROUP BY status',
+    );
+    var mastered = 0;
+    var slashed = 0;
+    var learning = 0;
+    for (final row in statusRows) {
+      final status = WordLearningStatus.fromDbValue(row['status'] as String?);
+      final count = (row['cnt'] as int?) ?? 0;
+      switch (status) {
+        case WordLearningStatus.mastered:
+          mastered = count;
+        case WordLearningStatus.slashed:
+          slashed = count;
+        case WordLearningStatus.learning:
+          learning = count;
+        case WordLearningStatus.unlearned:
+          break;
+      }
+    }
+
+    final starredResult = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM word_progress WHERE is_starred = 1',
+    );
+    final starredCount = (starredResult.first['cnt'] as int?) ?? 0;
+
+    final pureCustomResult = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM custom_words WHERE source_word_id IS NULL',
+    );
+    final pureCustomCount = (pureCustomResult.first['cnt'] as int?) ?? 0;
+
+    return UserStudyStats(
+      checkedInStreak: streak,
+      totalCheckedInDays: totalCheckedInDays,
+      masteredCount: mastered,
+      slashedCount: slashed,
+      learningCount: learning,
+      notebookCount: starredCount + pureCustomCount,
     );
   }
 }

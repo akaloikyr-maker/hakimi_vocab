@@ -261,3 +261,39 @@ class BookProgressStats {
   double get progressRatio =>
       totalWords == 0 ? 0.0 : completedCount / totalWords;
 }
+
+/// Result returned when checking in for the current day.
+class CheckInResult {
+  const CheckInResult({
+    required this.dailyLog,
+    required this.streakDays,
+    required this.newlyCheckedIn,
+  });
+
+  final DailyLog dailyLog;
+  final int streakDays;
+
+  /// `true` if this call transitioned today's status from unchecked to checked.
+  final bool newlyCheckedIn;
+}
+
+/// Aggregated user statistics for the profile overview page.
+class UserStudyStats {
+  const UserStudyStats({
+    required this.checkedInStreak,
+    required this.totalCheckedInDays,
+    required this.masteredCount,
+    required this.slashedCount,
+    required this.learningCount,
+    required this.notebookCount,
+  });
+
+  final int checkedInStreak;
+  final int totalCheckedInDays;
+  final int masteredCount;
+  final int slashedCount;
+  final int learningCount;
+  final int notebookCount;
+
+  int get totalCompletedCount => masteredCount + slashedCount;
+}
