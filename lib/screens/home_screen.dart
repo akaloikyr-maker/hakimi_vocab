@@ -5,9 +5,11 @@ import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/offline_dict_sheet.dart';
+import 'plan_history_screen.dart';
 import 'study_placeholder_screen.dart';
 
 /// Minimalist high-texture dark-night Home screen featuring:
@@ -63,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   late final AnimationController _catPulseController;
   late final AnimationController _tapSparkController;
+  late final AnimationController _planCompleteController;
 
   HomeDashboardData? _data;
   bool _loading = true;
@@ -75,8 +78,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   bool _bubbleVisible = false;
   int _quoteIndex = -1;
+  int _praiseQuoteIndex = -1;
   String _activeQuote = HomeScreen.tsundereQuotes.first;
   Timer? _bubbleDismissTimer;
+
+  bool _completingPlan = false;
+  UserPlan? _pendingUndoPlan;
+  bool _undoBannerVisible = false;
+  Timer? _undoBannerTimer;
 
   Offset? _lastCatTapPosition;
 
@@ -94,6 +103,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _tapSparkController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 460),
+    );
+    _planCompleteController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
     );
     _loadDashboard();
     _scheduleNextBlink();
@@ -122,8 +135,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _blinkScheduleTimer?.cancel();
     _blinkDurationTimer?.cancel();
     _bubbleDismissTimer?.cancel();
+    _undoBannerTimer?.cancel();
     _catPulseController.dispose();
     _tapSparkController.dispose();
+    _planCompleteController.dispose();
     super.dispose();
   }
 
@@ -256,6 +271,171 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     );
   }
 
+  void _openPlanHistory() {
+    _dismissUndoBanner();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlanHistoryScreen(
+          repository: widget.repository,
+          onHistoryMutated: () {
+            widget.onDataMutated();
+            _loadDashboard(silent: true);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _dismissUndoBanner() {
+    _undoBannerTimer?.cancel();
+    if (_undoBannerVisible || _pendingUndoPlan != null) {
+      setState(() {
+        _undoBannerVisible = false;
+        _pendingUndoPlan = null;
+      });
+    }
+  }
+
+  Future<void> _openPlanEditor() async {
+    if (_completingPlan || !mounted) return;
+    _dismissUndoBanner();
+    final existing = _data?.activePlan;
+
+    final result = await showModalBottomSheet<String?>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.64),
+      builder: (_) => _PlanEditorBottomSheet(
+        initialContent: existing?.content ?? '',
+        hasExistingPlan: existing != null,
+      ),
+    );
+
+    if (result == null || !mounted) return;
+
+    final saved = await widget.repository.saveActivePlan(result);
+    if (!mounted) return;
+    setState(() {
+      _data = saved == null
+          ? _data?.copyWith(clearActivePlan: true)
+          : _data?.copyWith(activePlan: saved);
+    });
+    widget.onDataMutated();
+    await _loadDashboard(silent: true);
+  }
+
+  String _buildPlanPraiseQuote(String rawContent) {
+    final trimmed = rawContent.trim();
+    final display =
+        trimmed.length > 16 ? '${trimmed.substring(0, 16)}…' : trimmed;
+    final templates = <String>[
+      '哟，这么快就把「$display」搞定啦？星光帮你记在小本本里了，下一个目标别偷懒！',
+      '哼，还算有点本事嘛，「$display」这就拿下了！勉为其难夸你一句很厉害。',
+      '「$display」封存成功！才、才不是特意替你开心呢，继续保持这股干劲！',
+      '盯——居然真的把「$display」完成了？星芒都为你亮了一瞬哦，下个目标也别掉链子！',
+      '不错嘛，「$display」已经收入星光足迹啦！歇一口气就准备迎接新挑战吧！',
+    ];
+    var nextIndex = _random.nextInt(templates.length);
+    if (nextIndex == _praiseQuoteIndex && templates.length > 1) {
+      nextIndex = (_praiseQuoteIndex + 1) % templates.length;
+    }
+    _praiseQuoteIndex = nextIndex;
+    return templates[nextIndex];
+  }
+
+  void _triggerPlanPraiseBubble(String planContent) {
+    _catPulseController.forward(from: 0.0);
+    final quote = _buildPlanPraiseQuote(planContent);
+    setState(() {
+      _activeQuote = quote;
+      _bubbleVisible = true;
+    });
+
+    _bubbleDismissTimer?.cancel();
+    _bubbleDismissTimer = Timer(const Duration(milliseconds: 4500), () {
+      if (!mounted) return;
+      setState(() {
+        _bubbleVisible = false;
+      });
+    });
+  }
+
+  void _showPlanArchivedUndoBanner(UserPlan archivedPlan) {
+    _undoBannerTimer?.cancel();
+    setState(() {
+      _pendingUndoPlan = archivedPlan;
+      _undoBannerVisible = true;
+    });
+    _undoBannerTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() {
+        _undoBannerVisible = false;
+        _pendingUndoPlan = null;
+      });
+    });
+  }
+
+  Future<void> _handleCompletePlan(UserPlan plan) async {
+    final planId = plan.id;
+    if (_completingPlan || planId == null) return;
+
+    setState(() {
+      _completingPlan = true;
+    });
+    HapticFeedback.lightImpact();
+
+    try {
+      await _planCompleteController.forward(from: 0.0);
+      if (!mounted) return;
+
+      final archived = await widget.repository.completePlan(planId);
+      if (!mounted) return;
+
+      _planCompleteController.reset();
+      setState(() {
+        _completingPlan = false;
+        _data = _data?.copyWith(clearActivePlan: true);
+      });
+
+      _triggerPlanPraiseBubble(plan.content);
+      _showPlanArchivedUndoBanner(archived ?? plan);
+      widget.onDataMutated();
+      await _loadDashboard(silent: true);
+    } catch (_) {
+      if (!mounted) return;
+      _planCompleteController.reset();
+      setState(() {
+        _completingPlan = false;
+      });
+    }
+  }
+
+  Future<void> _handleUndoArchivedPlan() async {
+    final plan = _pendingUndoPlan;
+    _undoBannerTimer?.cancel();
+    _bubbleDismissTimer?.cancel();
+    setState(() {
+      _undoBannerVisible = false;
+      _pendingUndoPlan = null;
+      _bubbleVisible = false;
+    });
+
+    final planId = plan?.id;
+    if (plan == null || planId == null) return;
+
+    final restored = await widget.repository.undoCompletePlan(planId);
+    if (!mounted) return;
+    setState(() {
+      _data = _data?.copyWith(
+        activePlan: restored ??
+            plan.copyWith(isCompleted: false, clearCompletedAt: true),
+      );
+    });
+    widget.onDataMutated();
+    await _loadDashboard(silent: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -324,8 +504,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               useContainRight ? Alignment.centerRight : const Alignment(0.72, 0.0);
 
           final cardWidth = (width * 0.465).clamp(152.0, 218.0);
+          final planWidth = (width * 0.46).clamp(152.0, 214.0);
           final bubbleWidth = (width * 0.49).clamp(168.0, 232.0);
           final cardsBottom = math.max(bottomInset + 94.0, height * 0.135);
+          final bubbleSafeBottom = topInset + 174.0;
+          final learnApproxTop = height - cardsBottom - 210.0;
+          final availablePlanGap = learnApproxTop - bubbleSafeBottom - 96.0;
+          final planTop = availablePlanGap >= 0
+              ? bubbleSafeBottom + availablePlanGap * 0.52
+              : math.max(topInset + 148.0, learnApproxTop - 96.0);
 
           return ColoredBox(
             color: _backdropBase,
@@ -452,6 +639,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                 ),
 
+                // Layer 3.5: Fixed mid-left focused single-target Plan floating zone.
+                // Independently anchored so bubble visibility never shifts its position.
+                Positioned(
+                  left: 16,
+                  top: planTop,
+                  width: planWidth,
+                  child: _FocusedPlanCard(
+                    key: const Key('home_plan_card'),
+                    activePlan: data.activePlan,
+                    completeAnimation: _planCompleteController,
+                    onEdit: _openPlanEditor,
+                    onComplete: data.activePlan != null
+                        ? () => _handleCompletePlan(data.activePlan!)
+                        : null,
+                    onOpenHistory: _openPlanHistory,
+                  ),
+                ),
+
                 // Layer 4: Lower-left Learn & Review frosted dark-violet glass cards.
                 Positioned(
                   left: 16,
@@ -523,6 +728,37 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     child: _TopCheckInStatsPill(
                       totalDays: data.totalCheckedInDays,
                       streakDays: data.checkedInStreak,
+                    ),
+                  ),
+                ),
+
+                // Layer 7: Transient 3-second archived-plan undo bar above nav capsule.
+                Positioned(
+                  left: 20,
+                  right: 20,
+                  bottom: bottomInset + 82,
+                  child: IgnorePointer(
+                    ignoring: !_undoBannerVisible,
+                    child: AnimatedOpacity(
+                      key: const Key('home_plan_undo_banner_opacity'),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      opacity: _undoBannerVisible ? 1.0 : 0.0,
+                      child: AnimatedSlide(
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOutCubic,
+                        offset: _undoBannerVisible
+                            ? Offset.zero
+                            : const Offset(0, 0.25),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 320),
+                            child: _PlanArchivedUndoBanner(
+                              onUndo: _handleUndoArchivedPlan,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -810,6 +1046,8 @@ class _TsundereSpeechBubble extends StatelessWidget {
                   child: Text(
                     quote,
                     key: ValueKey<String>(quote),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: HakimiColors.textPrimary.withValues(alpha: 0.94),
                       fontSize: 12.5,
@@ -860,5 +1098,568 @@ class _CatTapStarRipplePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CatTapStarRipplePainter oldDelegate) {
     return oldDelegate.progress != progress || oldDelegate.center != center;
+  }
+}
+
+class _FocusedPlanCard extends StatelessWidget {
+  const _FocusedPlanCard({
+    super.key,
+    required this.activePlan,
+    required this.completeAnimation,
+    required this.onEdit,
+    required this.onComplete,
+    required this.onOpenHistory,
+  });
+
+  final UserPlan? activePlan;
+  final Animation<double> completeAnimation;
+  final VoidCallback onEdit;
+  final VoidCallback? onComplete;
+  final VoidCallback onOpenHistory;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPlan = activePlan != null && activePlan!.content.trim().isNotEmpty;
+    const radius = BorderRadius.all(Radius.circular(14));
+
+    return ClipRRect(
+      borderRadius: radius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                const Color(0xFF151226).withValues(alpha: 0.30),
+                const Color(0xFF0E0E13).withValues(alpha: 0.14),
+              ],
+            ),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.06),
+              width: 0.8,
+            ),
+          ),
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Subtle glowing purple accent bar on the left edge.
+                Container(
+                  width: 2.2,
+                  margin: const EdgeInsets.symmetric(vertical: 1),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(99),
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        HakimiColors.softLavender.withValues(alpha: 0.88),
+                        HakimiColors.primaryPurple.withValues(alpha: 0.28),
+                      ],
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color:
+                            HakimiColors.primaryPurple.withValues(alpha: 0.48),
+                        blurRadius: 8,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Top meta header: `PLAN` on left, faint `足迹 >` on right.
+                      Row(
+                        children: [
+                          Text(
+                            'PLAN',
+                            style: TextStyle(
+                              color: HakimiColors.textSecondary
+                                  .withValues(alpha: 0.68),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 1.6,
+                            ),
+                          ),
+                          const Spacer(),
+                          GestureDetector(
+                            key: const Key('home_plan_history_btn'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onOpenHistory,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 2,
+                                vertical: 2,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome_outlined,
+                                    size: 10.5,
+                                    color: HakimiColors.textSecondary
+                                        .withValues(alpha: 0.56),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    '足迹 >',
+                                    style: TextStyle(
+                                      color: HakimiColors.textSecondary
+                                          .withValues(alpha: 0.62),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      letterSpacing: 0.2,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      // Active single target + hollow 4-point star completion button,
+                      // or quiet placeholder when empty.
+                      if (hasPlan)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _HollowFourPointStarButton(
+                              key: const Key('home_plan_complete_btn'),
+                              animation: completeAnimation,
+                              onTap: onComplete,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: GestureDetector(
+                                key: const Key('home_plan_content_tap'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: onEdit,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Text(
+                                    activePlan!.content,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: HakimiColors.textPrimary
+                                          .withValues(alpha: 0.94),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        GestureDetector(
+                          key: const Key('home_plan_content_tap'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onEdit,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              '+ 写下此刻的短期目标...',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: HakimiColors.textSecondary
+                                    .withValues(alpha: 0.48),
+                                fontSize: 12.5,
+                                height: 1.4,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HollowFourPointStarButton extends StatelessWidget {
+  const _HollowFourPointStarButton({
+    super.key,
+    required this.animation,
+    required this.onTap,
+  });
+
+  final Animation<double> animation;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: SizedBox(
+        width: 24,
+        height: 24,
+        child: AnimatedBuilder(
+          animation: animation,
+          builder: (context, _) {
+            final p = animation.value.clamp(0.0, 1.0);
+            final scale = 1.0 + math.sin(p * math.pi) * 0.34;
+            return Transform.scale(
+              scale: scale,
+              child: CustomPaint(
+                painter: _HollowFourPointStarPainter(progress: p),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _HollowFourPointStarPainter extends CustomPainter {
+  const _HollowFourPointStarPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) * 0.40;
+
+    if (progress > 0) {
+      final glowAlpha = (math.sin(progress * math.pi) * 0.65).clamp(0.0, 0.7);
+      final glowRadius = radius * (1.5 + progress * 0.9);
+      final glowPaint = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            HakimiColors.starGold.withValues(alpha: glowAlpha),
+            HakimiColors.primaryPurple.withValues(alpha: glowAlpha * 0.6),
+            Colors.transparent,
+          ],
+        ).createShader(Rect.fromCircle(center: center, radius: glowRadius));
+      canvas.drawCircle(center, glowRadius, glowPaint);
+    }
+
+    final starPath = buildGeminiFourPointStarPath(center, radius);
+
+    if (progress > 0) {
+      final fillAlpha = Curves.easeOut.transform(progress);
+      final fillPaint = Paint()
+        ..style = PaintingStyle.fill
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            HakimiColors.starCyan.withValues(alpha: fillAlpha),
+            HakimiColors.softLavender.withValues(alpha: fillAlpha),
+            HakimiColors.starGold.withValues(alpha: fillAlpha),
+          ],
+        ).createShader(Rect.fromCircle(center: center, radius: radius));
+      canvas.drawPath(starPath, fillPaint);
+    }
+
+    final strokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.35
+      ..strokeJoin = StrokeJoin.round
+      ..color = Color.lerp(
+        HakimiColors.softLavender.withValues(alpha: 0.85),
+        HakimiColors.starGold,
+        progress,
+      )!;
+    canvas.drawPath(starPath, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _HollowFourPointStarPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _PlanArchivedUndoBanner extends StatelessWidget {
+  const _PlanArchivedUndoBanner({required this.onUndo});
+
+  final VoidCallback onUndo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('home_plan_undo_banner'),
+      padding: const EdgeInsets.fromLTRB(14, 9, 8, 9),
+      decoration: BoxDecoration(
+        color: HakimiColors.surfaceElevated.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: HakimiColors.borderHighlight,
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.45),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const GeminiStarEmblem(size: 15, glowIntensity: 0.85),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '目标已封存',
+              style: TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const Key('home_plan_undo_btn'),
+            onPressed: onUndo,
+            style: TextButton.styleFrom(
+              foregroundColor: HakimiColors.softLavender,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text(
+              '撤销',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlanEditorBottomSheet extends StatefulWidget {
+  const _PlanEditorBottomSheet({
+    required this.initialContent,
+    required this.hasExistingPlan,
+  });
+
+  final String initialContent;
+  final bool hasExistingPlan;
+
+  @override
+  State<_PlanEditorBottomSheet> createState() => _PlanEditorBottomSheetState();
+}
+
+class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialContent);
+    _controller.selection = TextSelection.collapsed(
+      offset: _controller.text.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final trimmed = _controller.text.trim();
+    if (trimmed.isEmpty && !widget.hasExistingPlan) {
+      Navigator.of(context).pop(null);
+      return;
+    }
+    Navigator.of(context).pop(trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: viewInsets.bottom),
+      child: Container(
+        decoration: BoxDecoration(
+          color: HakimiColors.bgDeep.withValues(alpha: 0.98),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          border: const Border(
+            top: BorderSide(color: HakimiColors.borderHighlight, width: 1),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.56),
+              blurRadius: 32,
+              offset: const Offset(0, -10),
+            ),
+          ],
+        ),
+        padding: EdgeInsets.fromLTRB(20, 12, 20, 16 + bottomPadding),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                const GeminiStarEmblem(size: 16, glowIntensity: 0.8),
+                const SizedBox(width: 8),
+                Text(
+                  widget.hasExistingPlan ? '编辑短期目标' : '写下此刻的短期目标',
+                  style: const TextStyle(
+                    color: HakimiColors.textPrimary,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(null),
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: HakimiColors.textSecondary,
+                    size: 20,
+                  ),
+                  tooltip: '关闭',
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('plan_editor_input'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 60,
+              minLines: 1,
+              maxLines: 2,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: const TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 15,
+                height: 1.4,
+              ),
+              decoration: InputDecoration(
+                hintText: '例如：本周攻克四级高频 200 词',
+                hintStyle: const TextStyle(
+                  color: HakimiColors.textMuted,
+                  fontSize: 14,
+                ),
+                counterStyle: const TextStyle(
+                  color: HakimiColors.textMuted,
+                  fontSize: 11,
+                ),
+                filled: true,
+                fillColor: HakimiColors.surfaceCard,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 15,
+                  vertical: 13,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(
+                    color: HakimiColors.borderSubtle,
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(
+                    color: HakimiColors.borderSubtle,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(
+                    color: HakimiColors.primaryPurple,
+                    width: 1.2,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (widget.hasExistingPlan)
+                  TextButton(
+                    key: const Key('plan_editor_clear_btn'),
+                    onPressed: () => Navigator.of(context).pop(''),
+                    style: TextButton.styleFrom(
+                      foregroundColor: HakimiColors.textMuted,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                    ),
+                    child: const Text(
+                      '清空目标',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                  ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(null),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HakimiColors.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('plan_editor_save_btn'),
+                  onPressed: _submit,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.primaryPurple,
+                    foregroundColor: const Color(0xFF120C29),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text(
+                    '保存',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

@@ -299,3 +299,104 @@ class UserStudyStats {
 
   int get totalCompletedCount => masteredCount + slashedCount;
 }
+
+/// Short-term focused goal persisted in `user_data.db` -> `user_plans`.
+class UserPlan {
+  const UserPlan({
+    this.id,
+    required this.content,
+    this.isCompleted = false,
+    required this.createdAt,
+    this.completedAt,
+  });
+
+  final int? id;
+  final String content;
+  final bool isCompleted;
+  final DateTime createdAt;
+  final DateTime? completedAt;
+
+  /// Formats [completedAt] in local time as `YYYY-MM-DD HH:mm`.
+  String get formattedCompletedAt {
+    final target = (completedAt ?? createdAt).toLocal();
+    final y = target.year.toString().padLeft(4, '0');
+    final m = target.month.toString().padLeft(2, '0');
+    final d = target.day.toString().padLeft(2, '0');
+    final hh = target.hour.toString().padLeft(2, '0');
+    final mm = target.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
+  /// Calendar-day elapsed duration between [createdAt] and [completedAt].
+  /// Returns `'当日达成'` when completed on the same local date, or
+  /// `'历时 N 天达成'` when completed on a subsequent date.
+  String get durationLabel {
+    final startLocal = createdAt.toLocal();
+    final endLocal = (completedAt ?? createdAt).toLocal();
+    final startDay = DateTime.utc(
+      startLocal.year,
+      startLocal.month,
+      startLocal.day,
+    );
+    final endDay = DateTime.utc(
+      endLocal.year,
+      endLocal.month,
+      endLocal.day,
+    );
+    final dayDiff = endDay.difference(startDay).inDays;
+    if (dayDiff <= 0) {
+      return '当日达成';
+    }
+    return '历时 $dayDiff 天达成';
+  }
+
+  bool get isSameDayCompleted {
+    final startLocal = createdAt.toLocal();
+    final endLocal = (completedAt ?? createdAt).toLocal();
+    return startLocal.year == endLocal.year &&
+        startLocal.month == endLocal.month &&
+        startLocal.day == endLocal.day;
+  }
+
+  UserPlan copyWith({
+    int? id,
+    String? content,
+    bool? isCompleted,
+    DateTime? createdAt,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
+  }) {
+    return UserPlan(
+      id: id ?? this.id,
+      content: content ?? this.content,
+      isCompleted: isCompleted ?? this.isCompleted,
+      createdAt: createdAt ?? this.createdAt,
+      completedAt:
+          clearCompletedAt ? null : (completedAt ?? this.completedAt),
+    );
+  }
+
+  factory UserPlan.fromMap(Map<String, Object?> map) {
+    final createdRaw = map['created_at'] as String?;
+    final completedRaw = map['completed_at'] as String?;
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    return UserPlan(
+      id: map['id'] as int?,
+      content: (map['content'] as String?) ?? '',
+      isCompleted: ((map['is_completed'] as int?) ?? 0) != 0,
+      createdAt: (createdRaw != null ? DateTime.tryParse(createdRaw) : null) ??
+          epoch,
+      completedAt: (completedRaw != null && completedRaw.isNotEmpty)
+          ? DateTime.tryParse(completedRaw)
+          : null,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'content': content,
+        'is_completed': isCompleted ? 1 : 0,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'completed_at': completedAt?.toUtc().toIso8601String(),
+      };
+}

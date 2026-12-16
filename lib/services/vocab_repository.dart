@@ -12,6 +12,7 @@ class HomeDashboardData {
     required this.todayLog,
     required this.checkedInStreak,
     required this.totalCheckedInDays,
+    this.activePlan,
   });
 
   final VocabBook currentBook;
@@ -21,6 +22,7 @@ class HomeDashboardData {
   final DailyLog todayLog;
   final int checkedInStreak;
   final int totalCheckedInDays;
+  final UserPlan? activePlan;
 
   bool get isCheckedInToday => todayLog.checkedIn;
 
@@ -42,6 +44,8 @@ class HomeDashboardData {
     DailyLog? todayLog,
     int? checkedInStreak,
     int? totalCheckedInDays,
+    UserPlan? activePlan,
+    bool clearActivePlan = false,
   }) {
     return HomeDashboardData(
       currentBook: currentBook ?? this.currentBook,
@@ -51,6 +55,7 @@ class HomeDashboardData {
       todayLog: todayLog ?? this.todayLog,
       checkedInStreak: checkedInStreak ?? this.checkedInStreak,
       totalCheckedInDays: totalCheckedInDays ?? this.totalCheckedInDays,
+      activePlan: clearActivePlan ? null : (activePlan ?? this.activePlan),
     );
   }
 }
@@ -62,12 +67,14 @@ class ProfileOverviewData {
     required this.metadata,
     required this.currentBook,
     required this.dailyNewGoal,
+    this.completedPlanCount = 0,
   });
 
   final UserStudyStats userStats;
   final VocabMetadata metadata;
   final VocabBook? currentBook;
   final int dailyNewGoal;
+  final int completedPlanCount;
 }
 
 /// Abstract repository decoupling UI screens from concrete SQLite storage,
@@ -92,6 +99,18 @@ abstract class VocabRepository {
   Future<bool> toggleNotebookWord(WordEntry entry);
 
   Future<ProfileOverviewData> loadProfileOverview();
+
+  Future<UserPlan?> getActivePlan();
+
+  Future<UserPlan?> saveActivePlan(String content);
+
+  Future<UserPlan?> completePlan(int planId);
+
+  Future<UserPlan?> undoCompletePlan(int planId);
+
+  Future<List<UserPlan>> getCompletedPlans();
+
+  Future<void> deleteCompletedPlan(int planId);
 }
 
 /// Production repository backed by [DatabaseHelper] (`vocab.db` + `user_data.db`).
@@ -135,6 +154,7 @@ class SqliteVocabRepository implements VocabRepository {
       _db.getDailyLog(todayStr),
       _db.getCheckedInStreak(today: today),
       _db.getTotalCheckedInDays(),
+      _db.getActivePlan(),
     ]);
 
     final progress = results[0] as BookProgressStats;
@@ -143,6 +163,7 @@ class SqliteVocabRepository implements VocabRepository {
     final todayLog = (results[3] as DailyLog?) ?? DailyLog(dateStr: todayStr);
     final streak = results[4] as int;
     final totalCheckedInDays = results[5] as int;
+    final activePlan = results[6] as UserPlan?;
 
     return HomeDashboardData(
       currentBook: book,
@@ -152,6 +173,7 @@ class SqliteVocabRepository implements VocabRepository {
       todayLog: todayLog,
       checkedInStreak: streak,
       totalCheckedInDays: totalCheckedInDays,
+      activePlan: activePlan,
     );
   }
 
@@ -202,6 +224,7 @@ class SqliteVocabRepository implements VocabRepository {
       _db.getMetadata(),
       _resolveActiveBook(),
       _db.getDailyNewGoal(),
+      _db.getCompletedPlanCount(),
     ]);
 
     return ProfileOverviewData(
@@ -209,6 +232,37 @@ class SqliteVocabRepository implements VocabRepository {
       metadata: results[1] as VocabMetadata,
       currentBook: results[2] as VocabBook,
       dailyNewGoal: results[3] as int,
+      completedPlanCount: results[4] as int,
     );
+  }
+
+  @override
+  Future<UserPlan?> getActivePlan() {
+    return _db.getActivePlan();
+  }
+
+  @override
+  Future<UserPlan?> saveActivePlan(String content) {
+    return _db.saveActivePlan(content);
+  }
+
+  @override
+  Future<UserPlan?> completePlan(int planId) {
+    return _db.completePlan(planId);
+  }
+
+  @override
+  Future<UserPlan?> undoCompletePlan(int planId) {
+    return _db.undoCompletePlan(planId);
+  }
+
+  @override
+  Future<List<UserPlan>> getCompletedPlans() {
+    return _db.getCompletedPlans();
+  }
+
+  @override
+  Future<void> deleteCompletedPlan(int planId) async {
+    await _db.deleteCompletedPlan(planId);
   }
 }

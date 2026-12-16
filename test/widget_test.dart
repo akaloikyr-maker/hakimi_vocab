@@ -12,9 +12,21 @@ class _FakeVocabRepository implements VocabRepository {
     bool initiallyCheckedIn = false,
     int initialTotalDays = 0,
     int initialStreakDays = 0,
+    UserPlan? initialActivePlan,
+    List<UserPlan> initialCompletedPlans = const [],
   })  : _checkedInToday = initiallyCheckedIn,
         _totalCheckedInDays = initialTotalDays,
         _streakDays = initialStreakDays {
+    if (initialActivePlan != null) {
+      _plans.add(initialActivePlan);
+    }
+    _plans.addAll(initialCompletedPlans);
+    for (final plan in _plans) {
+      final id = plan.id ?? 0;
+      if (id >= _nextPlanId) {
+        _nextPlanId = id + 1;
+      }
+    }
     _books = const [
       VocabBook(
         id: DatabaseHelper.defaultBookId,
@@ -107,6 +119,33 @@ class _FakeVocabRepository implements VocabRepository {
   int _streakDays;
   int checkInCalls = 0;
   final Set<int> _notebookIds = <int>{};
+  final List<UserPlan> _plans = <UserPlan>[];
+  int _nextPlanId = 1;
+
+  UserPlan? get _currentActivePlan {
+    final active = _plans.where((p) => !p.isCompleted).toList(growable: false);
+    if (active.isEmpty) return null;
+    active.sort((a, b) {
+      final timeCmp = b.createdAt.compareTo(a.createdAt);
+      if (timeCmp != 0) return timeCmp;
+      return (b.id ?? 0).compareTo(a.id ?? 0);
+    });
+    return active.first;
+  }
+
+  List<UserPlan> get _sortedCompletedPlans {
+    final completed = _plans
+        .where((p) => p.isCompleted)
+        .toList(growable: false);
+    completed.sort((a, b) {
+      final aTime = a.completedAt ?? a.createdAt;
+      final bTime = b.completedAt ?? b.createdAt;
+      final timeCmp = bTime.compareTo(aTime);
+      if (timeCmp != 0) return timeCmp;
+      return (b.id ?? 0).compareTo(a.id ?? 0);
+    });
+    return completed;
+  }
 
   VocabBook get _activeBook => _books.firstWhere(
         (b) => b.id == _selectedBookId,
@@ -136,6 +175,7 @@ class _FakeVocabRepository implements VocabRepository {
       ),
       checkedInStreak: _streakDays,
       totalCheckedInDays: _totalCheckedInDays,
+      activePlan: _currentActivePlan,
     );
   }
 
@@ -230,7 +270,71 @@ class _FakeVocabRepository implements VocabRepository {
       ),
       currentBook: _activeBook,
       dailyNewGoal: _dailyNewGoal,
+      completedPlanCount: _sortedCompletedPlans.length,
     );
+  }
+
+  @override
+  Future<UserPlan?> getActivePlan() async => _currentActivePlan;
+
+  @override
+  Future<UserPlan?> saveActivePlan(String content) async {
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) {
+      _plans.removeWhere((p) => !p.isCompleted);
+      return null;
+    }
+
+    final existing = _currentActivePlan;
+    if (existing != null) {
+      final idx = _plans.indexWhere((p) => p.id == existing.id);
+      if (idx != -1) {
+        final updated = existing.copyWith(content: trimmed);
+        _plans[idx] = updated;
+        return updated;
+      }
+    }
+
+    final created = UserPlan(
+      id: _nextPlanId++,
+      content: trimmed,
+      isCompleted: false,
+      createdAt: DateTime.now().toUtc(),
+    );
+    _plans.add(created);
+    return created;
+  }
+
+  @override
+  Future<UserPlan?> completePlan(int planId) async {
+    final idx = _plans.indexWhere((p) => p.id == planId);
+    if (idx == -1) return null;
+    final completed = _plans[idx].copyWith(
+      isCompleted: true,
+      completedAt: DateTime.now().toUtc(),
+    );
+    _plans[idx] = completed;
+    return completed;
+  }
+
+  @override
+  Future<UserPlan?> undoCompletePlan(int planId) async {
+    final idx = _plans.indexWhere((p) => p.id == planId);
+    if (idx == -1) return null;
+    final restored = _plans[idx].copyWith(
+      isCompleted: false,
+      clearCompletedAt: true,
+    );
+    _plans[idx] = restored;
+    return restored;
+  }
+
+  @override
+  Future<List<UserPlan>> getCompletedPlans() async => _sortedCompletedPlans;
+
+  @override
+  Future<void> deleteCompletedPlan(int planId) async {
+    _plans.removeWhere((p) => p.id == planId && p.isCompleted);
   }
 }
 
@@ -413,6 +517,177 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('考研核心词汇'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Home focused single-target Plan supports create/edit/complete/undo, Hakimi praise linkage without vertical shift, and archive navigation',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 5,
+        initialStreakDays: 3,
+      );
+      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Empty state shows PLAN header, 足迹 > shortcut, and quiet placeholder.
+      expect(find.text('PLAN'), findsOneWidget);
+      expect(find.text('足迹 >'), findsOneWidget);
+      expect(find.text('+ 写下此刻的短期目标...'), findsOneWidget);
+      expect(find.byKey(const Key('home_plan_complete_btn')), findsNothing);
+
+      final planTopBeforeBubble =
+          tester.getRect(find.byKey(const Key('home_plan_card'))).top;
+
+      // Tap placeholder -> open dark BottomSheet editor -> create plan.
+      await tester.tap(find.byKey(const Key('home_plan_content_tap')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.enterText(
+        find.byKey(const Key('plan_editor_input')),
+        '攻克四级高频 200 词',
+      );
+      await tester.tap(find.byKey(const Key('plan_editor_save_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('攻克四级高频 200 词'), findsOneWidget);
+      expect(find.byKey(const Key('home_plan_complete_btn')), findsOneWidget);
+
+      // Edit existing plan content.
+      await tester.tap(find.byKey(const Key('home_plan_content_tap')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.enterText(
+        find.byKey(const Key('plan_editor_input')),
+        '三天刷完核心 150 词',
+      );
+      await tester.tap(find.byKey(const Key('plan_editor_save_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('三天刷完核心 150 词'), findsOneWidget);
+
+      // Complete via hollow four-point star -> shows undo bar + Hakimi praise bubble.
+      await tester.tap(find.byKey(const Key('home_plan_complete_btn')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 260));
+
+      expect(find.text('+ 写下此刻的短期目标...'), findsOneWidget);
+      final undoOpacity = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_plan_undo_banner_opacity')),
+      );
+      expect(undoOpacity.opacity, 1.0);
+      expect(find.text('目标已封存'), findsOneWidget);
+      expect(find.text('撤销'), findsOneWidget);
+
+      // Hakimi bubble pops with praise quoting the plan content, and Plan card does NOT jump.
+      final praiseBubbleOpacity = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_cat_bubble_opacity')),
+      );
+      expect(praiseBubbleOpacity.opacity, 1.0);
+      expect(find.textContaining('三天刷完核心 150 词'), findsWidgets);
+      final planTopWithBubble =
+          tester.getRect(find.byKey(const Key('home_plan_card'))).top;
+      expect(planTopWithBubble, planTopBeforeBubble);
+
+      // Tap 撤销 -> immediately restores the active plan.
+      await tester.tap(find.byKey(const Key('home_plan_undo_btn')));
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(find.text('三天刷完核心 150 词'), findsOneWidget);
+
+      // Complete again and let the 3-second undo banner auto-dismiss.
+      await tester.tap(find.byKey(const Key('home_plan_complete_btn')));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 3200));
+      final undoDismissed = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_plan_undo_banner_opacity')),
+      );
+      expect(undoDismissed.opacity, 0.0);
+
+      // Navigate via 足迹 > shortcut to PlanHistoryScreen.
+      await tester.tap(find.byKey(const Key('home_plan_history_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('星光足迹'), findsOneWidget);
+      expect(find.text('累计达成 1 项'), findsOneWidget);
+      expect(find.text('三天刷完核心 150 词'), findsOneWidget);
+      expect(find.text('当日达成'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Profile entry opens 星光足迹 with duration labels and left-swipe Dismissible deletion syncs preview count',
+    (WidgetTester tester) async {
+      final nowLocal = DateTime(2026, 12, 16, 20, 30);
+      final sameDayPlan = UserPlan(
+        id: 11,
+        content: '背完今日 30 个四级动词',
+        isCompleted: true,
+        createdAt: DateTime(2026, 12, 16, 9, 0).toUtc(),
+        completedAt: nowLocal.toUtc(),
+      );
+      final multiDayPlan = UserPlan(
+        id: 12,
+        content: '连续复习完考研高频词表',
+        isCompleted: true,
+        createdAt: DateTime(2026, 12, 12, 10, 0).toUtc(),
+        completedAt: DateTime(2026, 12, 15, 18, 45).toUtc(),
+      );
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 6,
+        initialStreakDays: 4,
+        initialCompletedPlans: [sameDayPlan, multiDayPlan],
+      );
+      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Switch to Profile tab and inspect dedicated 星光足迹 card.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Scroll slightly so the card is well clear of the floating bottom nav bar
+      // on compact viewports before tapping.
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -180),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('星光足迹 · 已完成 Plan'), findsOneWidget);
+      expect(find.text('累计 2 项'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('profile_plan_history_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('累计达成 2 项'), findsOneWidget);
+      expect(find.text('背完今日 30 个四级动词'), findsOneWidget);
+      expect(find.text('连续复习完考研高频词表'), findsOneWidget);
+      expect(find.text('当日达成'), findsOneWidget);
+      expect(find.text('历时 3 天达成'), findsOneWidget);
+      expect(find.text('2026-12-16 20:30'), findsOneWidget);
+
+      // Left-swipe Dismissible deletes the first record and updates total count.
+      await tester.drag(
+        find.byKey(const Key('plan_history_item_11')),
+        const Offset(-500, 0),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('背完今日 30 个四级动词'), findsNothing);
+      expect(find.text('累计达成 1 项'), findsOneWidget);
+
+      // Navigate back to Profile and confirm preview count synced.
+      await tester.tap(find.byKey(const Key('plan_history_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('累计 1 项'), findsOneWidget);
     },
   );
 }

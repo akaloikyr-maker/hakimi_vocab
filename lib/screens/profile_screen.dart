@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/hakimi_mascot.dart';
+import 'plan_history_screen.dart';
 
 /// Minimalist profile overview screen displaying check-in streaks, word mastery
 /// statistics, offline dictionary metadata, daily new-word goal selector, and
@@ -64,6 +65,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
     await widget.repository.updateDailyNewGoal(goal);
     await _loadOverview(silent: true);
     widget.onGoalUpdated();
+  }
+
+  Future<void> _openPlanHistory() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlanHistoryScreen(
+          repository: widget.repository,
+          onHistoryMutated: () {
+            _loadOverview(silent: true);
+            widget.onGoalUpdated();
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _loadOverview(silent: true);
   }
 
   @override
@@ -214,6 +231,94 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     accent: HakimiColors.softLavender,
                   ),
                 ],
+              ),
+              const SizedBox(height: 16),
+              // Dedicated entry to completed short-term plans ("星光足迹").
+              StarryGlassCard(
+                key: const Key('profile_plan_history_card'),
+                highlighted: true,
+                borderRadius: 22,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 16,
+                ),
+                onTap: _openPlanHistory,
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color:
+                            HakimiColors.primaryPurple.withValues(alpha: 0.14),
+                        border: Border.all(
+                          color:
+                              HakimiColors.softLavender.withValues(alpha: 0.34),
+                        ),
+                      ),
+                      child: const Center(
+                        child: GeminiStarEmblem(size: 20, glowIntensity: 0.95),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '星光足迹 · 已完成 Plan',
+                            style: TextStyle(
+                              color: HakimiColors.textPrimary,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            '回顾每一次专注兑现的短期目标',
+                            style: TextStyle(
+                              color: HakimiColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      key: const Key('profile_plan_history_count'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color:
+                            HakimiColors.primaryPurple.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(
+                          color:
+                              HakimiColors.softLavender.withValues(alpha: 0.38),
+                          width: 0.9,
+                        ),
+                      ),
+                      child: Text(
+                        '累计 ${data.completedPlanCount} 项',
+                        style: const TextStyle(
+                          color: HakimiColors.softLavender,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 13,
+                      color: HakimiColors.softLavender.withValues(alpha: 0.72),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
               // Daily new-word target setting.

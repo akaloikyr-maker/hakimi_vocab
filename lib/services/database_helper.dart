@@ -15,8 +15,8 @@ import '../models/vocab_models.dart';
 ///    `assets/db/vocab.db` on first launch or whenever `metadata.schema_version`
 ///    upgrades.
 /// 2. Independent read-write user data database (`user_data.db`) storing
-///    `word_progress`, `daily_logs`, and `custom_words` so dictionary updates
-///    never overwrite user learning history.
+///    `word_progress`, `daily_logs`, `custom_words`, and `user_plans` so
+///    dictionary updates never overwrite user learning history.
 class DatabaseHelper {
   DatabaseHelper._();
 
@@ -30,7 +30,7 @@ class DatabaseHelper {
   static const int expectedVocabSchemaVersion = 2;
 
   /// SQLite schema version of `user_data.db`.
-  static const int userDbVersion = 1;
+  static const int userDbVersion = 2;
 
   static const String _prefVocabSchemaVersion = 'vocab_db_schema_version';
   static const String _prefVocabBuiltAt = 'vocab_db_built_at';
@@ -278,6 +278,8 @@ class DatabaseHelper {
       'CREATE INDEX idx_custom_words_updated '
       'ON custom_words(updated_at DESC)',
     );
+
+    await _createUserPlansTable(db);
   }
 
   Future<void> _onUpgradeUserDb(
@@ -285,7 +287,27 @@ class DatabaseHelper {
     int oldVersion,
     int newVersion,
   ) async {
-    // Reserved for future user_data.db schema migrations without losing user data.
+    // Strictly additive, lossless migrations preserving all existing user tables.
+    if (oldVersion < 2) {
+      await _createUserPlansTable(db);
+    }
+  }
+
+  Future<void> _createUserPlansTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS user_plans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        content TEXT NOT NULL,
+        is_completed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        completed_at TEXT
+      )
+    ''');
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_user_plans_status_completed '
+      'ON user_plans(is_completed, completed_at DESC, id DESC)',
+    );
   }
 
   /// Closes both open SQLite handles.
@@ -1070,6 +1092,158 @@ class DatabaseHelper {
       slashedCount: slashed,
       learningCount: learning,
       notebookCount: starredCount + pureCustomCount,
+    );
+  }
+
+  // ===========================================================================
+  // Focused short-term plans (`user_data.db` -> `user_plans`)
+  // ===========================================================================
+
+  /// Returns the single active (uncompleted) plan, choosing the latest row if
+  /// multiple uncompleted rows ever exist.
+  Future<UserPlan?> getActivePlan() async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'user_plans',
+      where: 'is_completed = 0',
+      orderBy: 'created_at DESC, id DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return UserPlan.fromMap(rows.first);
+  }
+
+  /// Creates or updates the current active plan.
+  /// Passing empty/whitespace [content] clears any active uncompleted plan and
+  /// returns `null`.
+  Future<UserPlan?> saveActivePlan(String content) async {
+    final trimmed = content.trim();
+    final db = await userDatabase;
+    return db.transaction((txn) async {
+      if (trimmed.isEmpty) {
+        await txn.delete(
+          'user_plans',
+          where: 'is_completed = 0',
+        );
+        return null;
+      }
+
+      final existingRows = await txn.query(
+        'user_plans',
+        where: 'is_completed = 0',
+        orderBy: 'created_at DESC, id DESC',
+        limit: 1,
+      );
+
+      if (existingRows.isNotEmpty) {
+        final current = UserPlan.fromMap(existingRows.first);
+        final planId = current.id;
+        if (planId != null) {
+          await txn.update(
+            'user_plans',
+            {'content': trimmed},
+            where: 'id = ?',
+            whereArgs: [planId],
+          );
+          return current.copyWith(content: trimmed);
+        }
+      }
+
+      final now = DateTime.now().toUtc();
+      final id = await txn.insert('user_plans', {
+        'content': trimmed,
+        'is_completed': 0,
+        'created_at': now.toIso8601String(),
+        'completed_at': null,
+      });
+      return UserPlan(
+        id: id,
+        content: trimmed,
+        isCompleted: false,
+        createdAt: now,
+      );
+    });
+  }
+
+  /// Marks plan [planId] as completed and stamps its ISO8601 `completed_at`.
+  Future<UserPlan?> completePlan(
+    int planId, {
+    DateTime? completedAt,
+  }) async {
+    final db = await userDatabase;
+    final completed = (completedAt ?? DateTime.now()).toUtc();
+    final affected = await db.update(
+      'user_plans',
+      {
+        'is_completed': 1,
+        'completed_at': completed.toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [planId],
+    );
+    if (affected == 0) return null;
+
+    final rows = await db.query(
+      'user_plans',
+      where: 'id = ?',
+      whereArgs: [planId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return UserPlan.fromMap(rows.first);
+  }
+
+  /// Reverts completion on [planId] (`is_completed = 0`, `completed_at = NULL`).
+  Future<UserPlan?> undoCompletePlan(int planId) async {
+    final db = await userDatabase;
+    final affected = await db.update(
+      'user_plans',
+      {
+        'is_completed': 0,
+        'completed_at': null,
+      },
+      where: 'id = ?',
+      whereArgs: [planId],
+    );
+    if (affected == 0) return null;
+
+    final rows = await db.query(
+      'user_plans',
+      where: 'id = ?',
+      whereArgs: [planId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return UserPlan.fromMap(rows.first);
+  }
+
+  /// Lists completed plans ordered newest-completed first (`completed_at DESC`).
+  Future<List<UserPlan>> getCompletedPlans() async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'user_plans',
+      where: 'is_completed = 1',
+      orderBy: 'completed_at DESC, id DESC',
+    );
+    return rows.map(UserPlan.fromMap).toList(growable: false);
+  }
+
+  /// Counts total completed plans stored in `user_plans`.
+  Future<int> getCompletedPlanCount() async {
+    final db = await userDatabase;
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM user_plans WHERE is_completed = 1',
+    );
+    return (result.first['cnt'] as int?) ?? 0;
+  }
+
+  /// Deletes a single completed plan record by [planId].
+  Future<int> deleteCompletedPlan(int planId) async {
+    final db = await userDatabase;
+    return db.delete(
+      'user_plans',
+      where: 'id = ? AND is_completed = 1',
+      whereArgs: [planId],
     );
   }
 }
