@@ -71,6 +71,12 @@ flutter:
     - assets/db/vocab.db
     - assets/images/
 
+  fonts:
+    - family: GeminiMagic
+      fonts:
+        - asset: assets/fonts/CinzelDecorative-Bold.ttf
+          weight: 700
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

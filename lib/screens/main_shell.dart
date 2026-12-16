@@ -2,13 +2,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../widgets/unboxing_ceremony_overlay.dart';
 import 'books_screen.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
 
-/// Root navigation shell providing the dark starry backdrop and a floating
-/// minimalist bottom navigation capsule with three primary destinations:
-/// 主页 (Home), 词书 (Books), and 我的 (Profile).
+/// Root navigation shell providing:
+/// - Fullscreen dark-night Home tab, plus StarryNight Books and Profile tabs
+/// - Floating minimalist bottom navigation capsule (`主页` / `词书` / `我的`)
+/// - Fullscreen 4-stage parcel unboxing check-in ceremony overlay triggered
+///   automatically on launch when not yet checked in today, or on demand via
+///   the top-left lit Gemini icon (replay mode without duplicate DB writes).
 class MainShell extends StatefulWidget {
   const MainShell({
     super.key,
@@ -26,18 +30,70 @@ class _MainShellState extends State<MainShell> {
   int _refreshTick = 0;
   bool _isCheckedInToday = false;
 
+  bool _initialCheckResolved = false;
+  bool _showCeremony = false;
+  bool _ceremonyIsReplay = false;
+  int _ceremonySessionId = 0;
+
   void _triggerGlobalRefresh() {
     setState(() {
       _refreshTick++;
     });
   }
 
-  void _handleCheckInStateChanged(bool checkedIn) {
+  void _handleDashboardLoaded(HomeDashboardData dashboard) {
+    final checkedIn = dashboard.isCheckedInToday;
+    if (!_initialCheckResolved) {
+      setState(() {
+        _initialCheckResolved = true;
+        _isCheckedInToday = checkedIn;
+        if (!checkedIn) {
+          _showCeremony = true;
+          _ceremonyIsReplay = false;
+          _ceremonySessionId++;
+        }
+      });
+      return;
+    }
+
     if (_isCheckedInToday != checkedIn) {
       setState(() {
         _isCheckedInToday = checkedIn;
       });
     }
+  }
+
+  void _handleInitialLoadFailed() {
+    if (!_initialCheckResolved) {
+      setState(() {
+        _initialCheckResolved = true;
+      });
+    }
+  }
+
+  void _handleReplayUnboxing() {
+    if (_showCeremony) return;
+    setState(() {
+      _showCeremony = true;
+      _ceremonyIsReplay = true;
+      _ceremonySessionId++;
+    });
+  }
+
+  Future<void> _commitDailyCheckIn() async {
+    await widget.repository.performDailyCheckIn();
+    if (!mounted) return;
+    setState(() {
+      _isCheckedInToday = true;
+      _refreshTick++;
+    });
+  }
+
+  void _handleCeremonyCompleted() {
+    if (!mounted) return;
+    setState(() {
+      _showCeremony = false;
+    });
   }
 
   void _switchTab(int index) {
@@ -54,53 +110,74 @@ class _MainShellState extends State<MainShell> {
     return Scaffold(
       backgroundColor: HakimiColors.bgVoid,
       extendBody: true,
-      body: StarryNightBackground(
-        isCheckedIn: _isCheckedInToday,
-        child: SafeArea(
-          bottom: false,
-          child: Stack(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          IndexedStack(
+            index: _currentIndex,
             children: [
-              Positioned.fill(
-                child: IndexedStack(
-                  index: _currentIndex,
-                  children: [
-                    HomeScreen(
-                      repository: widget.repository,
-                      refreshTick: _refreshTick,
-                      onCheckInStateChanged: _handleCheckInStateChanged,
-                      onDataMutated: _triggerGlobalRefresh,
-                      onOpenBooksTab: () => _switchTab(1),
-                    ),
-                    BooksScreen(
-                      repository: widget.repository,
-                      refreshTick: _refreshTick,
-                      onBookSelected: (_) => _triggerGlobalRefresh(),
-                    ),
-                    ProfileScreen(
-                      repository: widget.repository,
-                      refreshTick: _refreshTick,
-                      onGoalUpdated: _triggerGlobalRefresh,
-                    ),
-                  ],
+              HomeScreen(
+                repository: widget.repository,
+                refreshTick: _refreshTick,
+                onDashboardLoaded: _handleDashboardLoaded,
+                onInitialLoadFailed: _handleInitialLoadFailed,
+                onReplayUnboxing: _handleReplayUnboxing,
+                onDataMutated: _triggerGlobalRefresh,
+              ),
+              StarryNightBackground(
+                isCheckedIn: _isCheckedInToday,
+                child: SafeArea(
+                  bottom: false,
+                  child: BooksScreen(
+                    repository: widget.repository,
+                    refreshTick: _refreshTick,
+                    onBookSelected: (_) => _triggerGlobalRefresh(),
+                  ),
                 ),
               ),
-              Positioned(
-                left: 24,
-                right: 24,
-                bottom: 16 + bottomInset,
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 340),
-                    child: _FloatingStarryNavBar(
-                      currentIndex: _currentIndex,
-                      onSelect: _switchTab,
-                    ),
+              StarryNightBackground(
+                isCheckedIn: _isCheckedInToday,
+                child: SafeArea(
+                  bottom: false,
+                  child: ProfileScreen(
+                    repository: widget.repository,
+                    refreshTick: _refreshTick,
+                    onGoalUpdated: _triggerGlobalRefresh,
                   ),
                 ),
               ),
             ],
           ),
-        ),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 16 + bottomInset,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 340),
+                child: _FloatingStarryNavBar(
+                  currentIndex: _currentIndex,
+                  onSelect: _switchTab,
+                ),
+              ),
+            ),
+          ),
+          // Prevent momentary Home flash before initial check-in status resolves.
+          if (!_initialCheckResolved)
+            const Positioned.fill(
+              child: ColoredBox(color: Color(0xFF0E0E11)),
+            ),
+          // Fullscreen 4-stage unboxing check-in / replay ceremony above everything.
+          if (_showCeremony)
+            Positioned.fill(
+              child: UnboxingCeremonyOverlay(
+                key: ValueKey<int>(_ceremonySessionId),
+                isReplay: _ceremonyIsReplay,
+                onCommitCheckIn: _commitDailyCheckIn,
+                onCompleted: _handleCeremonyCompleted,
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -340,6 +340,66 @@ class StarryGlassCard extends StatelessWidget {
   }
 }
 
+/// Shared exact coordinate anchor for the top-left Gemini starlight badge
+/// across both the fullscreen unboxing ceremony and the minimalist home screen,
+/// guaranteeing zero-jump alignment when the flying comet lights the icon.
+abstract final class GeminiBadgeAnchor {
+  static const double left = 12.0;
+  static const double topOffset = 8.0;
+  static const double hitSize = 44.0;
+  static const double iconSize = 30.0;
+
+  static Offset center(double topSafePadding) => Offset(
+        left + hitSize / 2,
+        topSafePadding + topOffset + hitSize / 2,
+      );
+}
+
+/// Shared 7-color prismatic starlight palette for Gemini stars and trails.
+abstract final class GeminiPrismaticPalette {
+  static const List<Color> spectrum = [
+    Color(0xFF38BDF8), // Starlight cyan
+    Color(0xFF60A5FA), // Sky sapphire
+    Color(0xFF818CF8), // Periwinkle indigo
+    Color(0xFFA78BFA), // Mystic amethyst
+    Color(0xFFF472B6), // Starlight rose
+    Color(0xFFFDE68A), // Celestial gold
+    Color(0xFF5EEAD4), // Aurora mint
+  ];
+}
+
+/// Builds a sleek 4-point Gemini star [Path] centered at [center].
+Path buildGeminiFourPointStarPath(Offset center, double outerRadius) {
+  final inner = outerRadius * 0.14;
+  return Path()
+    ..moveTo(center.dx, center.dy - outerRadius)
+    ..quadraticBezierTo(
+      center.dx + inner,
+      center.dy - inner,
+      center.dx + outerRadius,
+      center.dy,
+    )
+    ..quadraticBezierTo(
+      center.dx + inner,
+      center.dy + inner,
+      center.dx,
+      center.dy + outerRadius,
+    )
+    ..quadraticBezierTo(
+      center.dx - inner,
+      center.dy + inner,
+      center.dx - outerRadius,
+      center.dy,
+    )
+    ..quadraticBezierTo(
+      center.dx - inner,
+      center.dy - inner,
+      center.dx,
+      center.dy - outerRadius,
+    )
+    ..close();
+}
+
 /// Luminous 4-point Gemini starlight emblem used across check-in and badges.
 class GeminiStarEmblem extends StatelessWidget {
   const GeminiStarEmblem({
@@ -383,20 +443,23 @@ class _GeminiStarPainter extends CustomPainter {
     final r = math.min(size.width, size.height) * 0.46;
 
     if (active && glowIntensity > 0) {
-      final glowPaint = Paint()
+      final outerGlow = Paint()
         ..shader = RadialGradient(
           colors: [
-            HakimiColors.primaryPurple
-                .withValues(alpha: (0.42 * glowIntensity).clamp(0.0, 0.7)),
-            HakimiColors.starCyan
-                .withValues(alpha: (0.18 * glowIntensity).clamp(0.0, 0.4)),
+            const Color(0xFF8B5CF6)
+                .withValues(alpha: (0.48 * glowIntensity).clamp(0.0, 0.8)),
+            const Color(0xFF38BDF8)
+                .withValues(alpha: (0.24 * glowIntensity).clamp(0.0, 0.5)),
+            const Color(0xFFF472B6)
+                .withValues(alpha: (0.10 * glowIntensity).clamp(0.0, 0.25)),
             Colors.transparent,
           ],
-        ).createShader(Rect.fromCircle(center: center, radius: r * 1.45));
-      canvas.drawCircle(center, r * 1.45, glowPaint);
+          stops: const [0.0, 0.45, 0.72, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: r * 1.65));
+      canvas.drawCircle(center, r * 1.65, outerGlow);
     }
 
-    final path = _buildFourPointStar(center, r, r * 0.24);
+    final path = buildGeminiFourPointStarPath(center, r);
     final starPaint = Paint()
       ..style = PaintingStyle.fill
       ..shader = LinearGradient(
@@ -404,32 +467,32 @@ class _GeminiStarPainter extends CustomPainter {
         end: Alignment.bottomRight,
         colors: active
             ? const [
-                Color(0xFFFFFFFF),
-                HakimiColors.softLavender,
-                HakimiColors.starCyan,
-                HakimiColors.starGold,
+                Color(0xFF38BDF8),
+                Color(0xFF8B5CF6),
+                Color(0xFFF472B6),
+                Color(0xFFFDE68A),
               ]
-            : [
-                HakimiColors.textMuted.withValues(alpha: 0.7),
-                HakimiColors.textMuted.withValues(alpha: 0.4),
+            : const [
+                Color(0xFF707484),
+                Color(0xFF4A4D5A),
               ],
       ).createShader(Rect.fromCircle(center: center, radius: r));
 
     canvas.drawPath(path, starPaint);
-  }
 
-  Path _buildFourPointStar(Offset c, double outer, double control) {
-    return Path()
-      ..moveTo(c.dx, c.dy - outer)
-      ..quadraticBezierTo(c.dx + control * 0.45, c.dy - control * 0.45,
-          c.dx + outer, c.dy)
-      ..quadraticBezierTo(c.dx + control * 0.45, c.dy + control * 0.45,
-          c.dx, c.dy + outer)
-      ..quadraticBezierTo(c.dx - control * 0.45, c.dy + control * 0.45,
-          c.dx - outer, c.dy)
-      ..quadraticBezierTo(c.dx - control * 0.45, c.dy - control * 0.45,
-          c.dx, c.dy - outer)
-      ..close();
+    if (active) {
+      // Crisp luminous prismatic core sparkle.
+      final corePath = buildGeminiFourPointStarPath(center, r * 0.52);
+      final corePaint = Paint()
+        ..style = PaintingStyle.fill
+        ..shader = RadialGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0.92),
+            Colors.white.withValues(alpha: 0.18),
+          ],
+        ).createShader(Rect.fromCircle(center: center, radius: r * 0.52));
+      canvas.drawPath(corePath, corePaint);
+    }
   }
 
   @override

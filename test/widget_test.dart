@@ -5,9 +5,16 @@ import 'package:hakimi_vocab/models/user_data_models.dart';
 import 'package:hakimi_vocab/models/vocab_models.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
+import 'package:hakimi_vocab/theme/app_theme.dart';
 
 class _FakeVocabRepository implements VocabRepository {
-  _FakeVocabRepository() {
+  _FakeVocabRepository({
+    bool initiallyCheckedIn = false,
+    int initialTotalDays = 0,
+    int initialStreakDays = 0,
+  })  : _checkedInToday = initiallyCheckedIn,
+        _totalCheckedInDays = initialTotalDays,
+        _streakDays = initialStreakDays {
     _books = const [
       VocabBook(
         id: DatabaseHelper.defaultBookId,
@@ -95,8 +102,9 @@ class _FakeVocabRepository implements VocabRepository {
 
   String _selectedBookId = DatabaseHelper.defaultBookId;
   int _dailyNewGoal = 20;
-  bool _checkedInToday = false;
-  int _streakDays = 0;
+  bool _checkedInToday;
+  int _totalCheckedInDays;
+  int _streakDays;
   int checkInCalls = 0;
   final Set<int> _notebookIds = <int>{};
 
@@ -121,12 +129,13 @@ class _FakeVocabRepository implements VocabRepository {
       dueReviewCount: 12,
       dailyNewGoal: _dailyNewGoal,
       todayLog: DailyLog(
-        dateStr: '2026-12-15',
+        dateStr: '2026-12-16',
         checkedIn: _checkedInToday,
         newCount: 4,
         reviewCount: 6,
       ),
       checkedInStreak: _streakDays,
+      totalCheckedInDays: _totalCheckedInDays,
     );
   }
 
@@ -136,16 +145,18 @@ class _FakeVocabRepository implements VocabRepository {
     final newly = !_checkedInToday;
     if (newly) {
       _checkedInToday = true;
-      _streakDays = _streakDays + 1;
+      _totalCheckedInDays += 1;
+      _streakDays += 1;
     }
     return CheckInResult(
-      dailyLog: DailyLog(
-        dateStr: '2026-12-15',
+      dailyLog: const DailyLog(
+        dateStr: '2026-12-16',
         checkedIn: true,
         newCount: 4,
         reviewCount: 6,
       ),
       streakDays: _streakDays,
+      totalCheckedInDays: _totalCheckedInDays,
       newlyCheckedIn: newly,
     );
   }
@@ -203,7 +214,7 @@ class _FakeVocabRepository implements VocabRepository {
     return ProfileOverviewData(
       userStats: UserStudyStats(
         checkedInStreak: _streakDays,
-        totalCheckedInDays: _checkedInToday ? 1 : 0,
+        totalCheckedInDays: _totalCheckedInDays,
         masteredCount: 112,
         slashedCount: 0,
         learningCount: 16,
@@ -211,7 +222,7 @@ class _FakeVocabRepository implements VocabRepository {
       ),
       metadata: const VocabMetadata(
         schemaVersion: 2,
-        builtAt: '2026-12-15',
+        builtAt: '2026-12-16',
         totalWords: 19509,
         totalBooks: 17,
         sources: 'ECDICT',
@@ -224,121 +235,184 @@ class _FakeVocabRepository implements VocabRepository {
 }
 
 void main() {
-  testWidgets('Home renders default cet46_core book, mascot, and navigation',
-      (WidgetTester tester) async {
-    final repo = _FakeVocabRepository();
-    await tester.pumpWidget(HakimiVocabApp(repository: repo));
-    await tester.pump(const Duration(milliseconds: 120));
+  testWidgets(
+    'Unchecked launch opens fullscreen 4-stage unboxing ceremony, commits check-in, and supports replay without duplicates',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: false,
+        initialTotalDays: 4,
+        initialStreakDays: 2,
+      );
+      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pump(const Duration(milliseconds: 120));
 
-    expect(find.text('HakimiVocab'), findsOneWidget);
-    expect(find.text('大学英语四六级核心词汇'), findsWidgets);
-    expect(find.text('神秘快递纸箱'), findsOneWidget);
-    expect(find.byKey(const Key('home_card_edge_peek')), findsOneWidget);
-    expect(find.text('开始今日背词'), findsOneWidget);
-    expect(find.text('主页'), findsOneWidget);
-    expect(find.text('词书'), findsOneWidget);
-    expect(find.text('我的'), findsOneWidget);
+      // Stage 1: Fullscreen dark idle curtain with closed box and unlit top-left Gemini icon.
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsOneWidget);
+      expect(find.byKey(const Key('unboxing_box_tap_target')), findsOneWidget);
+      final unlitBadge = tester.widget<GeminiStarEmblem>(
+        find.byKey(const Key('unboxing_top_gemini_badge')),
+      );
+      expect(unlitBadge.active, isFalse);
 
-    // Tap mascot triggers bounce & rotates dialogue without crashing.
-    await tester.tap(find.byKey(const Key('hakimi_mascot_tap_target')));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('哈基米'), findsOneWidget);
-  });
+      // Tap box -> Stage 2: Hakimi leaps out holding Gemini star.
+      await tester.tap(find.byKey(const Key('unboxing_box_tap_target')));
+      await tester.pump(const Duration(milliseconds: 520));
+      expect(find.byKey(const Key('unboxing_hakimi_star_sprite')), findsOneWidget);
 
-  testWidgets('Daily check-in unboxes once and replays pulse without duplicates',
-      (WidgetTester tester) async {
-    final repo = _FakeVocabRepository();
-    await tester.pumpWidget(HakimiVocabApp(repository: repo));
-    await tester.pump(const Duration(milliseconds: 120));
+      // Stage 3: Rainbow star lights top-left Gemini badge & GeminiEL / @1Kyr0. appear.
+      await tester.pump(const Duration(milliseconds: 1900));
+      expect(find.text('GeminiEL'), findsWidgets);
+      expect(find.text('@1Kyr0.'), findsOneWidget);
+      final litBadge = tester.widget<GeminiStarEmblem>(
+        find.byKey(const Key('unboxing_top_gemini_badge')),
+      );
+      expect(litBadge.active, isTrue);
 
-    expect(find.text('神秘快递纸箱'), findsOneWidget);
+      // Stage 4: Silky exit finishes, writes check-in once, and reveals minimalist home.
+      await tester.pump(const Duration(milliseconds: 1400));
+      await tester.pump(const Duration(milliseconds: 120));
 
-    await tester.tap(find.byKey(const Key('daily_checkin_card')));
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byKey(const Key('checkin_sprite_boxPeek')), findsOneWidget);
+      expect(repo.checkInCalls, 1);
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
+      expect(find.text('已签 5'), findsOneWidget);
+      expect(find.text('连签 3'), findsOneWidget);
+      expect(find.byKey(const Key('home_learn_card')), findsOneWidget);
+      expect(find.byKey(const Key('home_review_card')), findsOneWidget);
 
-    await tester.pump(const Duration(milliseconds: 520));
-    expect(find.byKey(const Key('checkin_sprite_boxStar')), findsOneWidget);
+      // Tap top-left lit Gemini icon to replay the full unboxing ceremony without duplicate DB writes.
+      await tester.tap(find.byKey(const Key('home_gemini_replay_btn')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsOneWidget);
 
-    await tester.pump(const Duration(milliseconds: 1200));
+      await tester.tap(find.byKey(const Key('unboxing_box_tap_target')));
+      await tester.pump(const Duration(milliseconds: 3800));
+      await tester.pump(const Duration(milliseconds: 120));
 
-    expect(repo.checkInCalls, 1);
-    expect(find.byKey(const Key('checkin_sprite_boxCheer')), findsOneWidget);
-    expect(find.text('今日已打卡 · 连续 1 天'), findsOneWidget);
+      expect(repo.checkInCalls, 1);
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
+      expect(find.text('已签 5'), findsOneWidget);
+      expect(find.text('连签 3'), findsOneWidget);
+    },
+  );
 
-    // Subsequent tap replays cheer animation without triggering a duplicate write.
-    await tester.tap(find.byKey(const Key('daily_checkin_card')));
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(repo.checkInCalls, 1);
-    expect(find.byKey(const Key('checkin_sprite_boxCheer')), findsOneWidget);
-  });
+  testWidgets(
+    'Checked-in launch goes straight to minimalist home, cat tap shows auto-fading bubble, and Learn/Review pass modes',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 7,
+        initialStreakDays: 3,
+      );
+      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pump(const Duration(milliseconds: 120));
 
-  testWidgets('Offline dictionary sheet searches words and toggles notebook',
-      (WidgetTester tester) async {
-    final repo = _FakeVocabRepository();
-    await tester.pumpWidget(HakimiVocabApp(repository: repo));
-    await tester.pump(const Duration(milliseconds: 120));
+      // Directly on minimalist home screen (no ceremony overlay, no legacy search/banner).
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
+      expect(find.byKey(const Key('home_search_capsule')), findsNothing);
+      expect(find.text('下滑秒查'), findsNothing);
+      expect(find.text('已签 7'), findsOneWidget);
+      expect(find.text('连签 3'), findsOneWidget);
+      expect(find.text('Learn'), findsOneWidget);
+      expect(find.text('Review'), findsOneWidget);
+      expect(find.text('主页'), findsOneWidget);
+      expect(find.text('词书'), findsOneWidget);
+      expect(find.text('我的'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('home_search_capsule')));
-    await tester.pump(const Duration(milliseconds: 350));
+      // Upper-left tsundere bubble is hidden initially, appears on right-side cat tap, then auto-fades.
+      final bubbleBefore = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_cat_bubble_opacity')),
+      );
+      expect(bubbleBefore.opacity, 0.0);
 
-    expect(find.text('离线秒查词典'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('home_cat_tap_area')));
+      await tester.pump(const Duration(milliseconds: 260));
+      final bubbleShown = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_cat_bubble_opacity')),
+      );
+      expect(bubbleShown.opacity, 1.0);
 
-    await tester.enterText(
-      find.byKey(const Key('offline_dict_search_input')),
-      'seren',
-    );
-    await tester.pump(const Duration(milliseconds: 150));
-    await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 4200));
+      final bubbleHidden = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_cat_bubble_opacity')),
+      );
+      expect(bubbleHidden.opacity, 0.0);
 
-    expect(find.text('serendipity'), findsOneWidget);
-    expect(find.text('ser·en·dip·i·ty'), findsOneWidget);
+      // Tap Learn card -> enters Learn mode placeholder and returns cleanly.
+      await tester.tap(find.byKey(const Key('home_learn_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('study_mode_badge_learn')), findsOneWidget);
+      expect(find.text('今日新词学习已就绪'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('dict_notebook_101')));
-    await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('study_placeholder_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
-    final notebookIds = await repo.getNotebookWordIds([101]);
-    expect(notebookIds, contains(101));
+      // Tap Review card -> enters Review mode placeholder and returns cleanly.
+      await tester.tap(find.byKey(const Key('home_review_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const Key('study_mode_badge_review')), findsOneWidget);
+      expect(find.text('今日记忆复习已就绪'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('offline_dict_close_btn')));
-    await tester.pump(const Duration(milliseconds: 350));
-  });
+      await tester.tap(find.byKey(const Key('study_placeholder_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    },
+  );
 
-  testWidgets('Switching books and entering study placeholder work cleanly',
-      (WidgetTester tester) async {
-    final repo = _FakeVocabRepository();
-    await tester.pumpWidget(HakimiVocabApp(repository: repo));
-    await tester.pump(const Duration(milliseconds: 120));
+  testWidgets(
+    'Silent pull-down gesture opens offline dictionary sheet and switches books cleanly',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 2,
+        initialStreakDays: 2,
+      );
+      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pump(const Duration(milliseconds: 120));
 
-    // Switch to Books tab and pick 考研核心词汇.
-    await tester.tap(find.byKey(const Key('nav_tab_1')));
-    await tester.pump(const Duration(milliseconds: 150));
+      // Silent downward swipe anywhere on home opens OfflineDictSheet.
+      await tester.drag(
+        find.byKey(const Key('home_pull_down_area')),
+        const Offset(0, 140),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
-    expect(find.text('考研核心词汇'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('book_card_ky')));
-    await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('离线秒查词典'), findsOneWidget);
 
-    // Return to Home tab and verify active book updated.
-    await tester.tap(find.byKey(const Key('nav_tab_0')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('考研核心词汇'), findsWidgets);
+      await tester.enterText(
+        find.byKey(const Key('offline_dict_search_input')),
+        'seren',
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 150));
 
-    // Scroll CTA cleanly into view, enter study placeholder, and return.
-    await tester.drag(
-      find.byKey(const Key('home_scroll_view')),
-      const Offset(0, -320),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.byKey(const Key('home_start_study_btn')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('今日背词旅程已就绪'), findsOneWidget);
+      expect(find.text('serendipity'), findsOneWidget);
+      expect(find.text('ser·en·dip·i·ty'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('study_placeholder_back_btn')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('HakimiVocab'), findsOneWidget);
-  });
+      await tester.tap(find.byKey(const Key('dict_notebook_101')));
+      await tester.pump(const Duration(milliseconds: 150));
+      final notebookIds = await repo.getNotebookWordIds([101]);
+      expect(notebookIds, contains(101));
+
+      await tester.tap(find.byKey(const Key('offline_dict_close_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Switch to Books tab, choose 考研核心词汇, and verify Home updates.
+      await tester.tap(find.byKey(const Key('nav_tab_1')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('考研核心词汇'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('book_card_ky')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.tap(find.byKey(const Key('nav_tab_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('考研核心词汇'), findsWidgets);
+    },
+  );
 }

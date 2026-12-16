@@ -766,6 +766,15 @@ class DatabaseHelper {
     return rows.map(DailyLog.fromMap).toList(growable: false);
   }
 
+  /// Counts total cumulative checked-in days recorded in `daily_logs`.
+  Future<int> getTotalCheckedInDays() async {
+    final db = await userDatabase;
+    final result = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM daily_logs WHERE checked_in = 1',
+    );
+    return (result.first['cnt'] as int?) ?? 0;
+  }
+
   /// Counts consecutive checked-in days ending at [today] (or yesterday if not yet checked in today).
   Future<int> getCheckedInStreak({DateTime? today}) async {
     final db = await userDatabase;
@@ -945,18 +954,22 @@ class DatabaseHelper {
 
     if (existing != null && existing.checkedIn) {
       final streak = await getCheckedInStreak(today: base);
+      final totalDays = await getTotalCheckedInDays();
       return CheckInResult(
         dailyLog: existing,
         streakDays: streak,
+        totalCheckedInDays: totalDays,
         newlyCheckedIn: false,
       );
     }
 
     final updated = await incrementDailyCounts(dateStr, checkedIn: true);
     final streak = await getCheckedInStreak(today: base);
+    final totalDays = await getTotalCheckedInDays();
     return CheckInResult(
       dailyLog: updated,
       streakDays: streak,
+      totalCheckedInDays: totalDays,
       newlyCheckedIn: true,
     );
   }
@@ -1017,12 +1030,7 @@ class DatabaseHelper {
   Future<UserStudyStats> getUserStudyStats({DateTime? today}) async {
     final db = await userDatabase;
     final streak = await getCheckedInStreak(today: today);
-
-    final checkedDaysResult = await db.rawQuery(
-      'SELECT COUNT(*) AS cnt FROM daily_logs WHERE checked_in = 1',
-    );
-    final totalCheckedInDays =
-        (checkedDaysResult.first['cnt'] as int?) ?? 0;
+    final totalCheckedInDays = await getTotalCheckedInDays();
 
     final statusRows = await db.rawQuery(
       'SELECT status, COUNT(*) AS cnt FROM word_progress GROUP BY status',

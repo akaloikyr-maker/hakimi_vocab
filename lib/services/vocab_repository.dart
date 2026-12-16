@@ -11,6 +11,7 @@ class HomeDashboardData {
     required this.dailyNewGoal,
     required this.todayLog,
     required this.checkedInStreak,
+    required this.totalCheckedInDays,
   });
 
   final VocabBook currentBook;
@@ -19,12 +20,18 @@ class HomeDashboardData {
   final int dailyNewGoal;
   final DailyLog todayLog;
   final int checkedInStreak;
+  final int totalCheckedInDays;
 
   bool get isCheckedInToday => todayLog.checkedIn;
 
   int get remainingNewTarget {
     final remaining = dailyNewGoal - todayLog.newCount;
-    return remaining > 0 ? remaining : 0;
+    if (remaining <= 0) return 0;
+    if (bookProgress.totalWords > 0 &&
+        bookProgress.unlearnedCount < remaining) {
+      return bookProgress.unlearnedCount;
+    }
+    return remaining;
   }
 
   HomeDashboardData copyWith({
@@ -34,6 +41,7 @@ class HomeDashboardData {
     int? dailyNewGoal,
     DailyLog? todayLog,
     int? checkedInStreak,
+    int? totalCheckedInDays,
   }) {
     return HomeDashboardData(
       currentBook: currentBook ?? this.currentBook,
@@ -42,6 +50,7 @@ class HomeDashboardData {
       dailyNewGoal: dailyNewGoal ?? this.dailyNewGoal,
       todayLog: todayLog ?? this.todayLog,
       checkedInStreak: checkedInStreak ?? this.checkedInStreak,
+      totalCheckedInDays: totalCheckedInDays ?? this.totalCheckedInDays,
     );
   }
 }
@@ -125,6 +134,7 @@ class SqliteVocabRepository implements VocabRepository {
       _db.getDailyNewGoal(),
       _db.getDailyLog(todayStr),
       _db.getCheckedInStreak(today: today),
+      _db.getTotalCheckedInDays(),
     ]);
 
     final progress = results[0] as BookProgressStats;
@@ -132,6 +142,7 @@ class SqliteVocabRepository implements VocabRepository {
     final dailyGoal = results[2] as int;
     final todayLog = (results[3] as DailyLog?) ?? DailyLog(dateStr: todayStr);
     final streak = results[4] as int;
+    final totalCheckedInDays = results[5] as int;
 
     return HomeDashboardData(
       currentBook: book,
@@ -140,6 +151,7 @@ class SqliteVocabRepository implements VocabRepository {
       dailyNewGoal: dailyGoal,
       todayLog: todayLog,
       checkedInStreak: streak,
+      totalCheckedInDays: totalCheckedInDays,
     );
   }
 

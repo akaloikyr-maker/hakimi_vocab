@@ -4,8 +4,15 @@ import '../models/vocab_models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/hakimi_mascot.dart';
 
+/// Entry mode distinguishing new-word learning from spaced review sessions
+/// for Stage 4 integration.
+enum StudySessionMode {
+  learn,
+  review,
+}
+
 /// Placeholder screen for Stage 4's three-stage study session flow.
-/// Provides a clean transition from the Home CTA button and returns cleanly.
+/// Receives [mode] (`learn` or `review`) from the Home entry cards and returns cleanly.
 class StudyPlaceholderScreen extends StatelessWidget {
   const StudyPlaceholderScreen({
     super.key,
@@ -13,16 +20,27 @@ class StudyPlaceholderScreen extends StatelessWidget {
     required this.dueReviewCount,
     required this.dailyNewGoal,
     required this.todayNewCount,
+    this.mode = StudySessionMode.learn,
+    this.remainingNewCount,
   });
 
   final VocabBook book;
   final int dueReviewCount;
   final int dailyNewGoal;
   final int todayNewCount;
+  final StudySessionMode mode;
+  final int? remainingNewCount;
 
   @override
   Widget build(BuildContext context) {
-    final remainingNew = (dailyNewGoal - todayNewCount).clamp(0, dailyNewGoal);
+    final remainingNew = remainingNewCount ??
+        (dailyNewGoal - todayNewCount).clamp(0, dailyNewGoal);
+    final isLearnMode = mode == StudySessionMode.learn;
+    final modeTag = isLearnMode ? 'Learn · 新词学习模式' : 'Review · 记忆复习模式';
+    final headline = isLearnMode ? '今日新词学习已就绪' : '今日记忆复习已就绪';
+    final description = isLearnMode
+        ? '阶段 4 将在此接入三阶段新词闯关流程（初识认知 → 音义强化 → 拼写巩固），当前词书待学 $remainingNew 词。'
+        : '阶段 4 将在此接入 FSRS 间隔重复复习调度，优先巩固今日到期记忆曲线，当前待复习 $dueReviewCount 词。';
 
     return Scaffold(
       backgroundColor: HakimiColors.bgVoid,
@@ -75,25 +93,57 @@ class StudyPlaceholderScreen extends StatelessWidget {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            Container(
+                              key: Key('study_mode_badge_${mode.name}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (isLearnMode
+                                        ? HakimiColors.primaryPurple
+                                        : HakimiColors.starCyan)
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: (isLearnMode
+                                          ? HakimiColors.softLavender
+                                          : HakimiColors.starCyan)
+                                      .withValues(alpha: 0.42),
+                                ),
+                              ),
+                              child: Text(
+                                modeTag,
+                                style: TextStyle(
+                                  color: isLearnMode
+                                      ? HakimiColors.softLavender
+                                      : HakimiColors.starCyan,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
                             const HakimiAvatarSlot(
                               variant: HakimiSpriteVariant.boxStar,
                               width: 96,
                               height: 118,
                             ),
                             const SizedBox(height: 16),
-                            const Text(
-                              '今日背词旅程已就绪',
-                              style: TextStyle(
+                            Text(
+                              headline,
+                              style: const TextStyle(
                                 color: HakimiColors.textPrimary,
                                 fontSize: 18,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 8),
-                            const Text(
-                              '阶段 4 将在此接入 FSRS 调度与三阶段闯关背词流程（初识认知 → 音义强化 → 拼写巩固）。',
+                            Text(
+                              description,
                               textAlign: TextAlign.center,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 color: HakimiColors.textSecondary,
                                 fontSize: 13.5,
                                 height: 1.55,
@@ -104,17 +154,19 @@ class StudyPlaceholderScreen extends StatelessWidget {
                               children: [
                                 Expanded(
                                   child: _PreviewMetric(
-                                    label: '待复习',
-                                    value: '$dueReviewCount',
-                                    accent: HakimiColors.starCyan,
+                                    label: '待学新词',
+                                    value: '$remainingNew',
+                                    accent: HakimiColors.softLavender,
+                                    highlighted: isLearnMode,
                                   ),
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: _PreviewMetric(
-                                    label: '待学新词',
-                                    value: '$remainingNew',
-                                    accent: HakimiColors.softLavender,
+                                    label: '待复习',
+                                    value: '$dueReviewCount',
+                                    accent: HakimiColors.starCyan,
+                                    highlighted: !isLearnMode,
                                   ),
                                 ),
                               ],
@@ -169,20 +221,26 @@ class _PreviewMetric extends StatelessWidget {
     required this.label,
     required this.value,
     required this.accent,
+    required this.highlighted,
   });
 
   final String label;
   final String value;
   final Color accent;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
       decoration: BoxDecoration(
-        color: HakimiColors.bgDeep.withValues(alpha: 0.72),
+        color: HakimiColors.bgDeep.withValues(alpha: highlighted ? 0.88 : 0.62),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: HakimiColors.borderSubtle),
+        border: Border.all(
+          color: highlighted
+              ? accent.withValues(alpha: 0.48)
+              : HakimiColors.borderSubtle,
+        ),
       ),
       child: Column(
         children: [

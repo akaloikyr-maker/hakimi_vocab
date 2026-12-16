@@ -267,11 +267,13 @@ class CheckInResult {
   const CheckInResult({
     required this.dailyLog,
     required this.streakDays,
+    this.totalCheckedInDays = 0,
     required this.newlyCheckedIn,
   });
 
   final DailyLog dailyLog;
   final int streakDays;
+  final int totalCheckedInDays;
 
   /// `true` if this call transitioned today's status from unchecked to checked.
   final bool newlyCheckedIn;
