@@ -1,6 +1,56 @@
+import 'dart:math' as math;
+
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import 'database_helper.dart';
+
+/// Three-tier dynamic rhythm intensity for the home heartbeat waveform,
+/// derived from recent 7-day study volume and current check-in streak.
+enum LearningActivityLevel {
+  /// Low recent activity: calm, slow, low-amplitude breathing wave.
+  calm('平稳'),
+
+  /// Steady check-ins or regular study: rhythmic heartbeat pulse + gentle sine.
+  active('律动'),
+
+  /// High-frequency study or long streak: energetic dual-track pulse + bright stardust.
+  energetic('高能');
+
+  const LearningActivityLevel(this.label);
+
+  final String label;
+
+  /// Cycles through `平稳 -> 律动 -> 高能 -> 平稳` for preview verification.
+  LearningActivityLevel get next => switch (this) {
+        LearningActivityLevel.calm => LearningActivityLevel.active,
+        LearningActivityLevel.active => LearningActivityLevel.energetic,
+        LearningActivityLevel.energetic => LearningActivityLevel.calm,
+      };
+}
+
+/// Maps recent 7-day learning/review metrics and current check-in streak to
+/// one of the 3 waveform rhythm levels.
+LearningActivityLevel computeLearningActivityLevel({
+  required int recent7DaysWordCount,
+  required int todayWordCount,
+  required int recent7DaysActiveDays,
+  required int checkedInStreak,
+}) {
+  final effective7dWords = math.max(recent7DaysWordCount, todayWordCount);
+  if (effective7dWords >= 120 ||
+      todayWordCount >= 40 ||
+      checkedInStreak >= 7 ||
+      (effective7dWords >= 60 && checkedInStreak >= 5)) {
+    return LearningActivityLevel.energetic;
+  }
+  if (effective7dWords >= 20 ||
+      todayWordCount >= 10 ||
+      checkedInStreak >= 2 ||
+      recent7DaysActiveDays >= 3) {
+    return LearningActivityLevel.active;
+  }
+  return LearningActivityLevel.calm;
+}
 
 /// Snapshot of data rendered on the minimalist home dashboard.
 class HomeDashboardData {
@@ -13,7 +63,10 @@ class HomeDashboardData {
     required this.checkedInStreak,
     required this.totalCheckedInDays,
     this.activePlan,
-  });
+    this.recent7DaysWordCount = 0,
+    this.recent7DaysActiveDays = 0,
+    LearningActivityLevel? activityLevel,
+  }) : _explicitActivityLevel = activityLevel;
 
   final VocabBook currentBook;
   final BookProgressStats bookProgress;
@@ -23,8 +76,20 @@ class HomeDashboardData {
   final int checkedInStreak;
   final int totalCheckedInDays;
   final UserPlan? activePlan;
+  final int recent7DaysWordCount;
+  final int recent7DaysActiveDays;
+  final LearningActivityLevel? _explicitActivityLevel;
 
   bool get isCheckedInToday => todayLog.checkedIn;
+
+  LearningActivityLevel get activityLevel =>
+      _explicitActivityLevel ??
+      computeLearningActivityLevel(
+        recent7DaysWordCount: recent7DaysWordCount,
+        todayWordCount: todayLog.newCount + todayLog.reviewCount,
+        recent7DaysActiveDays: recent7DaysActiveDays,
+        checkedInStreak: checkedInStreak,
+      );
 
   int get remainingNewTarget {
     final remaining = dailyNewGoal - todayLog.newCount;
@@ -46,6 +111,9 @@ class HomeDashboardData {
     int? totalCheckedInDays,
     UserPlan? activePlan,
     bool clearActivePlan = false,
+    int? recent7DaysWordCount,
+    int? recent7DaysActiveDays,
+    LearningActivityLevel? activityLevel,
   }) {
     return HomeDashboardData(
       currentBook: currentBook ?? this.currentBook,
@@ -56,6 +124,10 @@ class HomeDashboardData {
       checkedInStreak: checkedInStreak ?? this.checkedInStreak,
       totalCheckedInDays: totalCheckedInDays ?? this.totalCheckedInDays,
       activePlan: clearActivePlan ? null : (activePlan ?? this.activePlan),
+      recent7DaysWordCount: recent7DaysWordCount ?? this.recent7DaysWordCount,
+      recent7DaysActiveDays:
+          recent7DaysActiveDays ?? this.recent7DaysActiveDays,
+      activityLevel: activityLevel ?? _explicitActivityLevel,
     );
   }
 }
@@ -145,7 +217,11 @@ class SqliteVocabRepository implements VocabRepository {
   Future<HomeDashboardData> loadHomeDashboard() async {
     final book = await _resolveActiveBook();
     final today = DateTime.now();
-    final todayStr = DatabaseHelper.formatDateStr(today);
+    final todayDate = DateTime(today.year, today.month, today.day);
+    final todayStr = DatabaseHelper.formatDateStr(todayDate);
+    final sevenDaysStartStr = DatabaseHelper.formatDateStr(
+      todayDate.subtract(const Duration(days: 6)),
+    );
 
     final results = await Future.wait<Object?>([
       _db.getBookProgressStats(book.id),
@@ -155,6 +231,7 @@ class SqliteVocabRepository implements VocabRepository {
       _db.getCheckedInStreak(today: today),
       _db.getTotalCheckedInDays(),
       _db.getActivePlan(),
+      _db.getDailyLogsRange(sevenDaysStartStr, todayStr),
     ]);
 
     final progress = results[0] as BookProgressStats;
@@ -164,6 +241,17 @@ class SqliteVocabRepository implements VocabRepository {
     final streak = results[4] as int;
     final totalCheckedInDays = results[5] as int;
     final activePlan = results[6] as UserPlan?;
+    final recentLogs = results[7] as List<DailyLog>;
+
+    var recent7DaysWordCount = 0;
+    var recent7DaysActiveDays = 0;
+    for (final log in recentLogs) {
+      final words = log.newCount + log.reviewCount;
+      recent7DaysWordCount += words;
+      if (log.checkedIn || words > 0) {
+        recent7DaysActiveDays++;
+      }
+    }
 
     return HomeDashboardData(
       currentBook: book,
@@ -174,6 +262,8 @@ class SqliteVocabRepository implements VocabRepository {
       checkedInStreak: streak,
       totalCheckedInDays: totalCheckedInDays,
       activePlan: activePlan,
+      recent7DaysWordCount: recent7DaysWordCount,
+      recent7DaysActiveDays: recent7DaysActiveDays,
     );
   }
 

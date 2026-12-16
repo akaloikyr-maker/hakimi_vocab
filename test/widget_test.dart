@@ -422,6 +422,39 @@ void main() {
       expect(find.text('词书'), findsOneWidget);
       expect(find.text('我的'), findsOneWidget);
 
+      // Verify Hakimi boot-anchored breathing/sway transform and heartbeat waveform exist.
+      final motionTransform = tester.widget<Transform>(
+        find.byKey(const Key('home_hakimi_motion_transform')),
+      );
+      expect(motionTransform.alignment, const Alignment(0.35, 0.92));
+      expect(find.byKey(const Key('home_heartbeat_wave')), findsOneWidget);
+      expect(find.byKey(const Key('home_heartbeat_shader_mask')), findsOneWidget);
+      expect(find.byKey(const Key('home_heartbeat_custom_paint')), findsOneWidget);
+
+      // Left-edge PLAN drawer starts collapsed so Hakimi artwork remains unobstructed.
+      expect(find.byKey(const Key('home_plan_drawer_handle')), findsOneWidget);
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
+
+      // Long-press left heartbeat area cycles preview badge and auto-reverts after 5s.
+      final previewBefore = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_heartbeat_preview_badge_opacity')),
+      );
+      expect(previewBefore.opacity, 0.0);
+
+      await tester.longPress(find.byKey(const Key('home_heartbeat_preview_area')));
+      await tester.pump(const Duration(milliseconds: 240));
+      final previewShown = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_heartbeat_preview_badge_opacity')),
+      );
+      expect(previewShown.opacity, 1.0);
+
+      await tester.pump(const Duration(milliseconds: 5200));
+      await tester.pump(const Duration(milliseconds: 240));
+      final previewReverted = tester.widget<AnimatedOpacity>(
+        find.byKey(const Key('home_heartbeat_preview_badge_opacity')),
+      );
+      expect(previewReverted.opacity, 0.0);
+
       // Upper-left tsundere bubble is hidden initially, appears on right-side cat tap, then auto-fades.
       final bubbleBefore = tester.widget<AnimatedOpacity>(
         find.byKey(const Key('home_cat_bubble_opacity')),
@@ -521,7 +554,7 @@ void main() {
   );
 
   testWidgets(
-    'Home focused single-target Plan supports create/edit/complete/undo, Hakimi praise linkage without vertical shift, and archive navigation',
+    'Home left-edge collapsible Plan drawer supports expand/collapse, active dot, create/edit/complete/undo, auto-collapse, praise linkage, and archive navigation',
     (WidgetTester tester) async {
       final repo = _FakeVocabRepository(
         initiallyCheckedIn: true,
@@ -531,16 +564,48 @@ void main() {
       await tester.pumpWidget(HakimiVocabApp(repository: repo));
       await tester.pump(const Duration(milliseconds: 120));
 
-      // Empty state shows PLAN header, 足迹 > shortcut, and quiet placeholder.
+      // Default collapsed state: narrow left handle without active dot, card hidden.
+      expect(find.byKey(const Key('home_plan_drawer')), findsOneWidget);
+      expect(find.byKey(const Key('home_plan_drawer_handle')), findsOneWidget);
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
+      expect(find.byKey(const Key('home_plan_active_dot')), findsNothing);
+
+      final planTopBeforeBubble =
+          tester.getRect(find.byKey(const Key('home_plan_drawer'))).top;
+
+      // Tap left handle -> smoothly expands to reveal empty Plan card.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('home_plan_card')), findsOneWidget);
       expect(find.text('PLAN'), findsOneWidget);
       expect(find.text('足迹 >'), findsOneWidget);
       expect(find.text('+ 写下此刻的短期目标...'), findsOneWidget);
       expect(find.byKey(const Key('home_plan_complete_btn')), findsNothing);
 
-      final planTopBeforeBubble =
-          tester.getRect(find.byKey(const Key('home_plan_card'))).top;
+      // Tap left handle again -> collapses back to left edge.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
 
-      // Tap placeholder -> open dark BottomSheet editor -> create plan.
+      // Expand again, then tap outside area -> collapses cleanly.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('home_plan_card')), findsOneWidget);
+
+      await tester.tapAt(const Offset(520, 300));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
+
+      // Expand again and create a plan via dark BottomSheet editor.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
       await tester.tap(find.byKey(const Key('home_plan_content_tap')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -555,7 +620,18 @@ void main() {
       expect(find.text('攻克四级高频 200 词'), findsOneWidget);
       expect(find.byKey(const Key('home_plan_complete_btn')), findsOneWidget);
 
-      // Edit existing plan content.
+      // Collapse while an active plan exists -> glowing active dot appears on handle.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
+      expect(find.byKey(const Key('home_plan_active_dot')), findsOneWidget);
+
+      // Expand again and edit existing plan content.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
       await tester.tap(find.byKey(const Key('home_plan_content_tap')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -582,31 +658,42 @@ void main() {
       expect(find.text('目标已封存'), findsOneWidget);
       expect(find.text('撤销'), findsOneWidget);
 
-      // Hakimi bubble pops with praise quoting the plan content, and Plan card does NOT jump.
+      // Hakimi bubble pops with praise quoting the plan content, and Plan drawer does NOT jump.
       final praiseBubbleOpacity = tester.widget<AnimatedOpacity>(
         find.byKey(const Key('home_cat_bubble_opacity')),
       );
       expect(praiseBubbleOpacity.opacity, 1.0);
       expect(find.textContaining('三天刷完核心 150 词'), findsWidgets);
       final planTopWithBubble =
-          tester.getRect(find.byKey(const Key('home_plan_card'))).top;
+          tester.getRect(find.byKey(const Key('home_plan_drawer'))).top;
       expect(planTopWithBubble, planTopBeforeBubble);
 
-      // Tap 撤销 -> immediately restores the active plan.
+      // Tap 撤销 -> immediately restores the active plan and cancels auto-collapse.
       await tester.tap(find.byKey(const Key('home_plan_undo_btn')));
       await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump(const Duration(milliseconds: 1700));
+      expect(find.byKey(const Key('home_plan_card')), findsOneWidget);
       expect(find.text('三天刷完核心 150 词'), findsOneWidget);
 
-      // Complete again and let the 3-second undo banner auto-dismiss.
+      // Complete again -> auto-collapses gently after ~1.5s, and undo banner dismisses after 3s.
       await tester.tap(find.byKey(const Key('home_plan_complete_btn')));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 3200));
+      await tester.pump(const Duration(milliseconds: 1550));
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.byKey(const Key('home_plan_card')), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 1400));
+      await tester.pump(const Duration(milliseconds: 260));
       final undoDismissed = tester.widget<AnimatedOpacity>(
         find.byKey(const Key('home_plan_undo_banner_opacity')),
       );
       expect(undoDismissed.opacity, 0.0);
 
-      // Navigate via 足迹 > shortcut to PlanHistoryScreen.
+      // Re-expand drawer and navigate via 足迹 > shortcut to PlanHistoryScreen.
+      await tester.tap(find.byKey(const Key('home_plan_drawer_handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
       await tester.tap(find.byKey(const Key('home_plan_history_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));

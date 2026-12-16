@@ -66,6 +66,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   late final AnimationController _catPulseController;
   late final AnimationController _tapSparkController;
   late final AnimationController _planCompleteController;
+  late final AnimationController _planDrawerController;
+  late final AnimationController _breathController;
+  late final AnimationController _swayController;
+  late final AnimationController _waveController;
 
   HomeDashboardData? _data;
   bool _loading = true;
@@ -82,16 +86,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   String _activeQuote = HomeScreen.tsundereQuotes.first;
   Timer? _bubbleDismissTimer;
 
+  bool _planExpanded = false;
+  Timer? _planAutoCollapseTimer;
   bool _completingPlan = false;
   UserPlan? _pendingUndoPlan;
   bool _undoBannerVisible = false;
   Timer? _undoBannerTimer;
+
+  LearningActivityLevel? _previewActivityLevel;
+  Timer? _previewActivityTimer;
 
   Offset? _lastCatTapPosition;
 
   bool _dictSheetOpen = false;
   double _pullDownAccum = 0.0;
   bool _pullDownTriggered = false;
+
+  LearningActivityLevel get _effectiveActivityLevel =>
+      _previewActivityLevel ??
+      (_data?.activityLevel ?? LearningActivityLevel.calm);
 
   @override
   void initState() {
@@ -108,6 +121,22 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 260),
     );
+    _planDrawerController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    );
+    _breathController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 4000),
+    )..repeat();
+    _swayController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 5500),
+    )..repeat();
+    _waveController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 8000),
+    )..repeat();
     _loadDashboard();
     _scheduleNextBlink();
   }
@@ -136,9 +165,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _blinkDurationTimer?.cancel();
     _bubbleDismissTimer?.cancel();
     _undoBannerTimer?.cancel();
+    _planAutoCollapseTimer?.cancel();
+    _previewActivityTimer?.cancel();
     _catPulseController.dispose();
     _tapSparkController.dispose();
     _planCompleteController.dispose();
+    _planDrawerController.dispose();
+    _breathController.dispose();
+    _swayController.dispose();
+    _waveController.dispose();
     super.dispose();
   }
 
@@ -271,7 +306,62 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     );
   }
 
+  void _cancelPlanAutoCollapse() {
+    _planAutoCollapseTimer?.cancel();
+    _planAutoCollapseTimer = null;
+  }
+
+  void _setPlanExpanded(bool expanded, {bool withHaptic = true}) {
+    _cancelPlanAutoCollapse();
+    if (_planExpanded == expanded) return;
+    if (withHaptic) {
+      HapticFeedback.selectionClick();
+    }
+    setState(() {
+      _planExpanded = expanded;
+    });
+    if (expanded) {
+      _planDrawerController.forward();
+    } else {
+      _planDrawerController.reverse();
+    }
+  }
+
+  void _togglePlanDrawer() {
+    _setPlanExpanded(!_planExpanded);
+  }
+
+  void _collapsePlanDrawerIfExpanded() {
+    if (_planExpanded) {
+      _setPlanExpanded(false);
+    }
+  }
+
+  void _schedulePlanAutoCollapse() {
+    _cancelPlanAutoCollapse();
+    _planAutoCollapseTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted || !_planExpanded) return;
+      _setPlanExpanded(false, withHaptic: false);
+    });
+  }
+
+  void _cycleHeartbeatPreview() {
+    HapticFeedback.mediumImpact();
+    final nextLevel = _effectiveActivityLevel.next;
+    setState(() {
+      _previewActivityLevel = nextLevel;
+    });
+    _previewActivityTimer?.cancel();
+    _previewActivityTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() {
+        _previewActivityLevel = null;
+      });
+    });
+  }
+
   void _openPlanHistory() {
+    _cancelPlanAutoCollapse();
     _dismissUndoBanner();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -298,6 +388,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _openPlanEditor() async {
     if (_completingPlan || !mounted) return;
+    _cancelPlanAutoCollapse();
     _dismissUndoBanner();
     final existing = _data?.activePlan;
 
@@ -400,6 +491,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
       _triggerPlanPraiseBubble(plan.content);
       _showPlanArchivedUndoBanner(archived ?? plan);
+      _schedulePlanAutoCollapse();
       widget.onDataMutated();
       await _loadDashboard(silent: true);
     } catch (_) {
@@ -413,6 +505,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _handleUndoArchivedPlan() async {
     final plan = _pendingUndoPlan;
+    _cancelPlanAutoCollapse();
     _undoBannerTimer?.cancel();
     _bubbleDismissTimer?.cancel();
     setState(() {
@@ -504,7 +597,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               useContainRight ? Alignment.centerRight : const Alignment(0.72, 0.0);
 
           final cardWidth = (width * 0.465).clamp(152.0, 218.0);
-          final planWidth = (width * 0.46).clamp(152.0, 214.0);
+          final planExpandedWidth = (width * 0.47).clamp(172.0, 228.0);
           final bubbleWidth = (width * 0.49).clamp(168.0, 232.0);
           final cardsBottom = math.max(bottomInset + 94.0, height * 0.135);
           final bubbleSafeBottom = topInset + 174.0;
@@ -514,53 +607,91 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               ? bubbleSafeBottom + availablePlanGap * 0.52
               : math.max(topInset + 148.0, learnApproxTop - 96.0);
 
+          const waveHeight = 56.0;
+          final waveTop = (height * 0.31 - waveHeight / 2)
+              .clamp(topInset + 54.0, height * 0.45);
+          final wavePreviewWidth = math.max(88.0, width * 0.38 - 44.0);
+
           return ColoredBox(
             color: _backdropBase,
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Layer 1: Fullscreen dark-night cat artwork + zero-jitter blink.
-                RepaintBoundary(
-                  child: AnimatedBuilder(
-                    animation: _catPulseController,
-                    builder: (context, child) {
-                      final pulse = math.sin(_catPulseController.value * math.pi);
-                      final scale = 1.0 + pulse * 0.013;
-                      return Transform.scale(
-                        scale: scale,
-                        alignment: const Alignment(0.55, 0.15),
-                        child: child,
-                      );
-                    },
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.asset(
-                          HomeScreen.homeBgOpenAsset,
-                          key: const Key('home_bg_open_image'),
-                          fit: bgFit,
-                          alignment: bgAlignment,
-                          gaplessPlayback: true,
-                          filterQuality: FilterQuality.medium,
-                          errorBuilder: (context, error, stackTrace) {
-                            return const ColoredBox(color: _backdropBase);
-                          },
-                        ),
-                        Opacity(
-                          key: const Key('home_bg_blink_opacity'),
-                          opacity: _isBlinking ? 1.0 : 0.0,
-                          child: Image.asset(
-                            HomeScreen.homeBgBlinkAsset,
+                // Layer 1: Fullscreen dark-night cat artwork with synchronized
+                // breathing, gentle micro-sway (boot-anchored), and zero-jitter blink.
+                ClipRect(
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      key: const Key('home_hakimi_motion_builder'),
+                      animation: Listenable.merge([
+                        _breathController,
+                        _swayController,
+                        _catPulseController,
+                      ]),
+                      builder: (context, child) {
+                        // 4.0s gentle breathing: scaleY in [1.000, 1.010].
+                        final breathWave = 0.5 -
+                            0.5 * math.cos(_breathController.value * 2 * math.pi);
+                        final breathScaleY = 1.0 + breathWave * 0.010;
+
+                        // 5.5s gentle sway: ±0.45° (~0.00785 rad) + ±2.0px horizontal drift.
+                        final swayWave =
+                            math.sin(_swayController.value * 2 * math.pi);
+                        final swayAngle = swayWave * 0.00785;
+                        final swayDx = swayWave * 2.0;
+
+                        // Tap / praise subtle bounce pulse.
+                        final tapPulse =
+                            math.sin(_catPulseController.value * math.pi);
+                        final tapScale = 1.0 + tapPulse * 0.013;
+
+                        const baseSafetyScale = 1.035;
+                        final scaleX = baseSafetyScale * tapScale;
+                        final scaleY =
+                            baseSafetyScale * breathScaleY * tapScale;
+
+                        final matrix = Matrix4.identity()
+                          ..translateByDouble(swayDx, 0.0, 0.0, 1.0)
+                          ..rotateZ(swayAngle)
+                          ..scaleByDouble(scaleX, scaleY, 1.0, 1.0);
+
+                        return Transform(
+                          key: const Key('home_hakimi_motion_transform'),
+                          alignment: const Alignment(0.35, 0.92),
+                          transform: matrix,
+                          child: child,
+                        );
+                      },
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.asset(
+                            HomeScreen.homeBgOpenAsset,
+                            key: const Key('home_bg_open_image'),
                             fit: bgFit,
                             alignment: bgAlignment,
                             gaplessPlayback: true,
                             filterQuality: FilterQuality.medium,
                             errorBuilder: (context, error, stackTrace) {
-                              return const SizedBox.shrink();
+                              return const ColoredBox(color: _backdropBase);
                             },
                           ),
-                        ),
-                      ],
+                          Opacity(
+                            key: const Key('home_bg_blink_opacity'),
+                            opacity: _isBlinking ? 1.0 : 0.0,
+                            child: Image.asset(
+                              HomeScreen.homeBgBlinkAsset,
+                              fit: bgFit,
+                              alignment: bgAlignment,
+                              gaplessPlayback: true,
+                              filterQuality: FilterQuality.medium,
+                              errorBuilder: (context, error, stackTrace) {
+                                return const SizedBox.shrink();
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -580,6 +711,22 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         ],
                         stops: const [0.0, 0.18, 0.78, 1.0],
                       ),
+                    ),
+                  ),
+                ),
+
+                // Layer 1.5: Learning-state heartbeat waveform passing smoothly
+                // behind Hakimi via horizontal alpha ShaderMask.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: waveTop,
+                  height: waveHeight,
+                  child: IgnorePointer(
+                    child: _LearningHeartbeatWave(
+                      key: const Key('home_heartbeat_wave'),
+                      animation: _waveController,
+                      level: _effectiveActivityLevel,
                     ),
                   ),
                 ),
@@ -613,6 +760,35 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                 ),
 
+                // Layer 2.5: Left waveform long-press preview Easter egg
+                // (cycles 平稳 -> 律动 -> 高能 for 5s before reverting).
+                Positioned(
+                  left: 44,
+                  top: waveTop - 6,
+                  width: wavePreviewWidth,
+                  height: waveHeight + 12,
+                  child: GestureDetector(
+                    key: const Key('home_heartbeat_preview_area'),
+                    behavior: HitTestBehavior.translucent,
+                    onLongPress: _cycleHeartbeatPreview,
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: IgnorePointer(
+                        child: AnimatedOpacity(
+                          key: const Key('home_heartbeat_preview_badge_opacity'),
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          opacity: _previewActivityLevel != null ? 1.0 : 0.0,
+                          child: _HeartbeatPreviewBadge(
+                            level: _previewActivityLevel ??
+                                _effectiveActivityLevel,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
                 // Layer 3: Upper-left floating translucent tsundere bubble (normally hidden).
                 Positioned(
                   left: 16,
@@ -639,16 +815,28 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                 ),
 
-                // Layer 3.5: Fixed mid-left focused single-target Plan floating zone.
+                // Layer 3.4: Tap outside expanded Plan card to gently collapse it.
+                if (_planExpanded)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      key: const Key('home_plan_outside_dismiss_area'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _collapsePlanDrawerIfExpanded,
+                    ),
+                  ),
+
+                // Layer 3.5: Left-edge collapsible Plan drawer (collapsed by default).
                 // Independently anchored so bubble visibility never shifts its position.
                 Positioned(
-                  left: 16,
+                  left: 0,
                   top: planTop,
-                  width: planWidth,
-                  child: _FocusedPlanCard(
-                    key: const Key('home_plan_card'),
+                  child: _LeftEdgePlanDrawer(
+                    key: const Key('home_plan_drawer'),
+                    expandAnimation: _planDrawerController,
+                    expandedWidth: planExpandedWidth,
                     activePlan: data.activePlan,
                     completeAnimation: _planCompleteController,
+                    onToggle: _togglePlanDrawer,
                     onEdit: _openPlanEditor,
                     onComplete: data.activePlan != null
                         ? () => _handleCompletePlan(data.activePlan!)
@@ -1101,18 +1289,389 @@ class _CatTapStarRipplePainter extends CustomPainter {
   }
 }
 
-class _FocusedPlanCard extends StatelessWidget {
-  const _FocusedPlanCard({
+class _LearningHeartbeatWave extends StatelessWidget {
+  const _LearningHeartbeatWave({
     super.key,
+    required this.animation,
+    required this.level,
+  });
+
+  final Animation<double> animation;
+  final LearningActivityLevel level;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      key: const Key('home_heartbeat_shader_mask'),
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (Rect bounds) {
+        return const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [
+            Color(0x00FFFFFF), // 0%: fade in from far left
+            Color(0xFFFFFFFF), // 8%: crisp visible
+            Color(0xFFFFFFFF), // 34%: clear left shoulder zone
+            Color(0x00FFFFFF), // 43%: hidden behind Hakimi's hair & body
+            Color(0x00FFFFFF), // 86%: still behind body
+            Color(0xC2FFFFFF), // 92%: softly peeks out on far right edge
+            Color(0x00FFFFFF), // 100%: fade out cleanly
+          ],
+          stops: [0.0, 0.08, 0.34, 0.43, 0.86, 0.92, 1.0],
+        ).createShader(bounds);
+      },
+      child: RepaintBoundary(
+        child: CustomPaint(
+          key: const Key('home_heartbeat_custom_paint'),
+          painter: _LearningHeartbeatPainter(
+            animation: animation,
+            level: level,
+          ),
+          size: Size.infinite,
+        ),
+      ),
+    );
+  }
+}
+
+class _LearningHeartbeatPainter extends CustomPainter {
+  _LearningHeartbeatPainter({
+    required this.animation,
+    required this.level,
+  }) : super(repaint: animation);
+
+  final Animation<double> animation;
+  final LearningActivityLevel level;
+
+  /// Smooth EKG-inspired P-QRS-T heartbeat wavelet that wraps seamlessly when
+  /// [speedCycles] is an integer multiple of 1.0 per animation loop.
+  static double _heartbeatWavelet(
+    double u,
+    double t, {
+    required double speedCycles,
+    required double spatialCycles,
+  }) {
+    final raw = u * spatialCycles - t * speedCycles;
+    final wrapped = raw - raw.floorToDouble();
+    final d = wrapped - 0.5;
+
+    final pWave = 0.16 * math.exp(-math.pow((d + 0.085) / 0.028, 2));
+    final qDip = -0.18 * math.exp(-math.pow((d + 0.028) / 0.012, 2));
+    final rSpike = 1.00 * math.exp(-math.pow(d / 0.018, 2));
+    final sDip = -0.40 * math.exp(-math.pow((d - 0.026) / 0.015, 2));
+    final tWave = 0.26 * math.exp(-math.pow((d - 0.095) / 0.036, 2));
+    return -(pWave + qDip + rSpike + sDip + tWave);
+  }
+
+  double _primaryY(double u, double t, double midY) {
+    final twoPi = math.pi * 2;
+    switch (level) {
+      case LearningActivityLevel.calm:
+        final breath = 0.72 + 0.28 * math.sin(t * twoPi);
+        final gentle = 3.6 * math.sin(u * 4.5 * math.pi - t * twoPi * 2) +
+            1.4 * math.sin(u * 8.0 * math.pi + t * twoPi);
+        return midY + gentle * breath;
+      case LearningActivityLevel.active:
+        final carrier = 3.0 * math.sin(u * 6.0 * math.pi - t * twoPi * 3) +
+            1.2 * math.sin(u * 10.0 * math.pi + t * twoPi * 2);
+        final pulse = _heartbeatWavelet(
+              u,
+              t,
+              speedCycles: 4.0,
+              spatialCycles: 1.75,
+            ) *
+            11.5;
+        return midY + carrier + pulse;
+      case LearningActivityLevel.energetic:
+        final carrier = 3.6 * math.sin(u * 8.0 * math.pi - t * twoPi * 5) +
+            1.5 * math.sin(u * 12.0 * math.pi + t * twoPi * 3);
+        final pulse = _heartbeatWavelet(
+              u,
+              t,
+              speedCycles: 6.0,
+              spatialCycles: 2.0,
+            ) *
+            15.0;
+        return midY + carrier + pulse;
+    }
+  }
+
+  double _secondaryEnergeticY(double u, double t, double midY) {
+    final twoPi = math.pi * 2;
+    final harmonic = 4.8 * math.sin(u * 7.0 * math.pi + t * twoPi * 4) +
+        1.8 * math.cos(u * 11.0 * math.pi - t * twoPi * 2);
+    final echoPulse = _heartbeatWavelet(
+          u + 0.08,
+          t,
+          speedCycles: 6.0,
+          spatialCycles: 2.0,
+        ) *
+        6.5;
+    return midY + harmonic + echoPulse;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final t = animation.value;
+    final midY = size.height * 0.52;
+    const steps = 112;
+    final rect = Offset.zero & size;
+
+    // Energetic tier renders an ethereal dual-track counter-wave behind the main pulse.
+    if (level == LearningActivityLevel.energetic) {
+      final secondaryPath = Path();
+      for (var i = 0; i <= steps; i++) {
+        final u = i / steps;
+        final x = u * size.width;
+        final y = _secondaryEnergeticY(u, t, midY);
+        if (i == 0) {
+          secondaryPath.moveTo(x, y);
+        } else {
+          secondaryPath.lineTo(x, y);
+        }
+      }
+
+      final secondaryGlow = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.2
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5)
+        ..shader = LinearGradient(
+          colors: [
+            HakimiColors.starCyan.withValues(alpha: 0.28),
+            HakimiColors.primaryPurple.withValues(alpha: 0.36),
+            HakimiColors.starCyan.withValues(alpha: 0.26),
+          ],
+        ).createShader(rect);
+      canvas.drawPath(secondaryPath, secondaryGlow);
+
+      final secondaryCore = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.95
+        ..strokeCap = StrokeCap.round
+        ..color = HakimiColors.starCyan.withValues(alpha: 0.44);
+      canvas.drawPath(secondaryPath, secondaryCore);
+    }
+
+    // Build primary wave path.
+    final primaryPath = Path();
+    for (var i = 0; i <= steps; i++) {
+      final u = i / steps;
+      final x = u * size.width;
+      final y = _primaryY(u, t, midY);
+      if (i == 0) {
+        primaryPath.moveTo(x, y);
+      } else {
+        primaryPath.lineTo(x, y);
+      }
+    }
+
+    // Layer A: Soft blurred violet-blue ambient glow ribbon.
+    final (glowColors, glowWidth, glowSigma) = switch (level) {
+      LearningActivityLevel.calm => (
+          [
+            const Color(0xFF5B4B9E).withValues(alpha: 0.34),
+            const Color(0xFF7C5CFF).withValues(alpha: 0.38),
+            const Color(0xFF4F46A5).withValues(alpha: 0.30),
+          ],
+          3.4,
+          5.5,
+        ),
+      LearningActivityLevel.active => (
+          [
+            const Color(0xFF7C5CFF).withValues(alpha: 0.50),
+            const Color(0xFF818CF8).withValues(alpha: 0.58),
+            const Color(0xFF60A5FA).withValues(alpha: 0.48),
+          ],
+          4.0,
+          6.0,
+        ),
+      LearningActivityLevel.energetic => (
+          [
+            const Color(0xFF8B5CF6).withValues(alpha: 0.64),
+            const Color(0xFF38BDF8).withValues(alpha: 0.72),
+            const Color(0xFFC4B5FD).withValues(alpha: 0.62),
+          ],
+          4.6,
+          6.8,
+        ),
+    };
+
+    final glowPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = glowWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, glowSigma)
+      ..shader = LinearGradient(colors: glowColors).createShader(rect);
+    canvas.drawPath(primaryPath, glowPaint);
+
+    // Layer B: Ultra-fine starlight-white / pale-violet luminous core line.
+    final (coreColors, coreWidth) = switch (level) {
+      LearningActivityLevel.calm => (
+          [
+            const Color(0xFF9F8FE8).withValues(alpha: 0.50),
+            const Color(0xFFD8CCFF).withValues(alpha: 0.62),
+            const Color(0xFF93C5FD).withValues(alpha: 0.46),
+          ],
+          1.15,
+        ),
+      LearningActivityLevel.active => (
+          [
+            const Color(0xFFC4B5FD).withValues(alpha: 0.78),
+            const Color(0xFFF5F3FF).withValues(alpha: 0.88),
+            const Color(0xFFBAE6FD).withValues(alpha: 0.76),
+          ],
+          1.3,
+        ),
+      LearningActivityLevel.energetic => (
+          [
+            const Color(0xFFE0F2FE).withValues(alpha: 0.90),
+            const Color(0xFFFFFFFF).withValues(alpha: 0.96),
+            const Color(0xFF7DD3FC).withValues(alpha: 0.88),
+          ],
+          1.45,
+        ),
+    };
+
+    final corePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = coreWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..shader = LinearGradient(colors: coreColors).createShader(rect);
+    canvas.drawPath(primaryPath, corePaint);
+
+    // Subtle crest stardust motes (2~4 delicate twinkling starlight specks).
+    final dustAnchors = switch (level) {
+      LearningActivityLevel.calm => const [0.16, 0.29],
+      LearningActivityLevel.active => const [0.13, 0.24, 0.32],
+      LearningActivityLevel.energetic => const [0.11, 0.19, 0.27, 0.33],
+    };
+
+    for (var i = 0; i < dustAnchors.length; i++) {
+      final u = dustAnchors[i];
+      final x = u * size.width;
+      final y = _primaryY(u, t, midY);
+      final crestBoost = ((midY - y) / 14.0).clamp(0.0, 1.0);
+      final twinkle = 0.45 +
+          0.55 * math.sin(t * math.pi * 2 * (2 + i) + i * 1.7);
+      final baseAlpha = switch (level) {
+        LearningActivityLevel.calm => 0.32,
+        LearningActivityLevel.active => 0.50,
+        LearningActivityLevel.energetic => 0.68,
+      };
+      final alpha = (baseAlpha * twinkle + crestBoost * 0.28).clamp(0.0, 0.96);
+      final radius = switch (level) {
+        LearningActivityLevel.calm => 1.15,
+        LearningActivityLevel.active => 1.35 + crestBoost * 0.45,
+        LearningActivityLevel.energetic => 1.55 + crestBoost * 0.65,
+      };
+
+      final moteColor = level == LearningActivityLevel.energetic && i.isEven
+          ? HakimiColors.starCyan
+          : const Color(0xFFF5F3FF);
+
+      canvas.drawCircle(
+        Offset(x, y),
+        radius * 2.4,
+        Paint()
+          ..color = moteColor.withValues(alpha: alpha * 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0),
+      );
+      canvas.drawCircle(
+        Offset(x, y),
+        radius,
+        Paint()..color = moteColor.withValues(alpha: alpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LearningHeartbeatPainter oldDelegate) {
+    return oldDelegate.level != level || oldDelegate.animation != animation;
+  }
+}
+
+class _HeartbeatPreviewBadge extends StatelessWidget {
+  const _HeartbeatPreviewBadge({required this.level});
+
+  final LearningActivityLevel level;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = switch (level) {
+      LearningActivityLevel.calm => HakimiColors.textSecondary,
+      LearningActivityLevel.active => HakimiColors.softLavender,
+      LearningActivityLevel.energetic => HakimiColors.starCyan,
+    };
+    return Container(
+      key: const Key('home_heartbeat_preview_badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141126).withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(
+          color: accent.withValues(alpha: 0.36),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 4.5,
+            height: 4.5,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: accent,
+              boxShadow: [
+                BoxShadow(
+                  color: accent.withValues(alpha: 0.75),
+                  blurRadius: 5,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '音波 · ${level.label}',
+            style: TextStyle(
+              color: accent.withValues(alpha: 0.94),
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LeftEdgePlanDrawer extends StatelessWidget {
+  const _LeftEdgePlanDrawer({
+    super.key,
+    required this.expandAnimation,
+    required this.expandedWidth,
     required this.activePlan,
     required this.completeAnimation,
+    required this.onToggle,
     required this.onEdit,
     required this.onComplete,
     required this.onOpenHistory,
   });
 
+  static const double _collapsedHandleWidth = 36.0;
+  static const double _expandedHandleWidth = 26.0;
+  static const double _minDrawerHeight = 92.0;
+
+  final Animation<double> expandAnimation;
+  final double expandedWidth;
   final UserPlan? activePlan;
   final Animation<double> completeAnimation;
+  final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback? onComplete;
   final VoidCallback onOpenHistory;
@@ -1120,176 +1679,364 @@ class _FocusedPlanCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasPlan = activePlan != null && activePlan!.content.trim().isNotEmpty;
-    const radius = BorderRadius.all(Radius.circular(14));
+    const drawerRadius = BorderRadius.only(
+      topRight: Radius.circular(14),
+      bottomRight: Radius.circular(14),
+    );
 
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                const Color(0xFF151226).withValues(alpha: 0.30),
-                const Color(0xFF0E0E13).withValues(alpha: 0.14),
-              ],
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.06),
-              width: 0.8,
-            ),
-          ),
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Subtle glowing purple accent bar on the left edge.
-                Container(
-                  width: 2.2,
-                  margin: const EdgeInsets.symmetric(vertical: 1),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(99),
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        HakimiColors.softLavender.withValues(alpha: 0.88),
-                        HakimiColors.primaryPurple.withValues(alpha: 0.28),
-                      ],
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color:
-                            HakimiColors.primaryPurple.withValues(alpha: 0.48),
-                        blurRadius: 8,
-                      ),
-                    ],
-                  ),
+    return AnimatedBuilder(
+      animation: expandAnimation,
+      builder: (context, _) {
+        final rawT = expandAnimation.value.clamp(0.0, 1.0);
+        final t = Curves.easeOutCubic.transform(rawT);
+        final handleWidth =
+            lerpDouble(_collapsedHandleWidth, _expandedHandleWidth, t)!;
+        final collapsedVisualOpacity = (1.0 - t * 2.2).clamp(0.0, 1.0);
+        final expandedContentOpacity = ((t - 0.10) / 0.90).clamp(0.0, 1.0);
+        final contentPanelWidth =
+            math.max(124.0, expandedWidth - _expandedHandleWidth - 1.0);
+        final showExpandedContent = t > 0.005;
+
+        return ClipRRect(
+          borderRadius: drawerRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: drawerRadius,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    const Color(0xFF191430)
+                        .withValues(alpha: lerpDouble(0.46, 0.40, t)!),
+                    const Color(0xFF0E0E15)
+                        .withValues(alpha: lerpDouble(0.28, 0.24, t)!),
+                  ],
                 ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                border: Border.all(
+                  color: HakimiColors.softLavender
+                      .withValues(alpha: lerpDouble(0.14, 0.10, t)!),
+                  width: 0.8,
+                ),
+              ),
+              child: Stack(
+                children: [
+                  Row(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      // Top meta header: `PLAN` on left, faint `足迹 >` on right.
-                      Row(
-                        children: [
-                          Text(
-                            'PLAN',
-                            style: TextStyle(
-                              color: HakimiColors.textSecondary
-                                  .withValues(alpha: 0.68),
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1.6,
-                            ),
-                          ),
-                          const Spacer(),
-                          GestureDetector(
-                            key: const Key('home_plan_history_btn'),
-                            behavior: HitTestBehavior.opaque,
-                            onTap: onOpenHistory,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                                vertical: 2,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.auto_awesome_outlined,
-                                    size: 10.5,
-                                    color: HakimiColors.textSecondary
-                                        .withValues(alpha: 0.56),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    '足迹 >',
-                                    style: TextStyle(
-                                      color: HakimiColors.textSecondary
-                                          .withValues(alpha: 0.62),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w500,
-                                      letterSpacing: 0.2,
+                      // Left-edge drawer handle: vertical PLAN + `>` when collapsed,
+                      // sleek `<` collapse tab when expanded.
+                      GestureDetector(
+                        key: const Key('home_plan_drawer_handle'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: onToggle,
+                        child: SizedBox(
+                          width: handleWidth,
+                          height: _minDrawerHeight,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              if (collapsedVisualOpacity > 0.01)
+                                Opacity(
+                                  opacity: collapsedVisualOpacity,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(left: 2),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (hasPlan) ...[
+                                          Container(
+                                            key: const Key(
+                                              'home_plan_active_dot',
+                                            ),
+                                            width: 5.5,
+                                            height: 5.5,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: HakimiColors.softLavender,
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: HakimiColors
+                                                      .primaryPurple
+                                                      .withValues(alpha: 0.85),
+                                                  blurRadius: 6,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(height: 5),
+                                        ],
+                                        for (final ch in const [
+                                          'P',
+                                          'L',
+                                          'A',
+                                          'N',
+                                        ])
+                                          Text(
+                                            ch,
+                                            style: TextStyle(
+                                              color: HakimiColors.textSecondary
+                                                  .withValues(alpha: 0.78),
+                                              fontSize: 9.2,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.06,
+                                            ),
+                                          ),
+                                        const SizedBox(height: 3),
+                                        Icon(
+                                          Icons.chevron_right_rounded,
+                                          size: 13,
+                                          color: HakimiColors.softLavender
+                                              .withValues(alpha: 0.76),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
+                                ),
+                              if (expandedContentOpacity > 0.01)
+                                Opacity(
+                                  opacity: expandedContentOpacity,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(left: 2),
+                                    child: Transform.rotate(
+                                      angle: math.pi * t,
+                                      child: Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 15,
+                                        color: HakimiColors.softLavender
+                                            .withValues(alpha: 0.78),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                      const SizedBox(height: 7),
-                      // Active single target + hollow 4-point star completion button,
-                      // or quiet placeholder when empty.
-                      if (hasPlan)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _HollowFourPointStarButton(
-                              key: const Key('home_plan_complete_btn'),
-                              animation: completeAnimation,
-                              onTap: onComplete,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: GestureDetector(
-                                key: const Key('home_plan_content_tap'),
-                                behavior: HitTestBehavior.opaque,
-                                onTap: onEdit,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 1),
-                                  child: Text(
-                                    activePlan!.content,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: HakimiColors.textPrimary
-                                          .withValues(alpha: 0.94),
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w500,
-                                      height: 1.4,
+                      if (showExpandedContent) ...[
+                        Container(
+                          width: 0.8,
+                          height: 58,
+                          color: HakimiColors.softLavender
+                              .withValues(alpha: 0.14 * t),
+                        ),
+                        ClipRect(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: t,
+                            child: Opacity(
+                              opacity: expandedContentOpacity,
+                              child: SizedBox(
+                                key: const Key('home_plan_card'),
+                                width: contentPanelWidth,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    minHeight: _minDrawerHeight,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      10,
+                                      10,
+                                      11,
+                                      10,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        // Top meta header: `PLAN` on left, faint `足迹 >` on right.
+                                        Row(
+                                          children: [
+                                            Text(
+                                              'PLAN',
+                                              style: TextStyle(
+                                                color: HakimiColors
+                                                    .textSecondary
+                                                    .withValues(alpha: 0.68),
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                                letterSpacing: 1.6,
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            GestureDetector(
+                                              key: const Key(
+                                                'home_plan_history_btn',
+                                              ),
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: onOpenHistory,
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 2,
+                                                  vertical: 2,
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons
+                                                          .auto_awesome_outlined,
+                                                      size: 10.5,
+                                                      color: HakimiColors
+                                                          .textSecondary
+                                                          .withValues(
+                                                            alpha: 0.56,
+                                                          ),
+                                                    ),
+                                                    const SizedBox(width: 3),
+                                                    Text(
+                                                      '足迹 >',
+                                                      style: TextStyle(
+                                                        color: HakimiColors
+                                                            .textSecondary
+                                                            .withValues(
+                                                              alpha: 0.62,
+                                                            ),
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                        letterSpacing: 0.2,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        // Active single target + hollow 4-point star completion button,
+                                        // or quiet placeholder when empty.
+                                        if (hasPlan)
+                                          Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              _HollowFourPointStarButton(
+                                                key: const Key(
+                                                  'home_plan_complete_btn',
+                                                ),
+                                                animation: completeAnimation,
+                                                onTap: onComplete,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: GestureDetector(
+                                                  key: const Key(
+                                                    'home_plan_content_tap',
+                                                  ),
+                                                  behavior:
+                                                      HitTestBehavior.opaque,
+                                                  onTap: onEdit,
+                                                  child: Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      top: 1,
+                                                    ),
+                                                    child: Text(
+                                                      activePlan!.content,
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: HakimiColors
+                                                            .textPrimary
+                                                            .withValues(
+                                                              alpha: 0.94,
+                                                            ),
+                                                        fontSize: 13.5,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                        height: 1.4,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          )
+                                        else
+                                          GestureDetector(
+                                            key: const Key(
+                                              'home_plan_content_tap',
+                                            ),
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: onEdit,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                vertical: 2,
+                                              ),
+                                              child: Text(
+                                                '+ 写下此刻的短期目标...',
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: HakimiColors
+                                                      .textSecondary
+                                                      .withValues(alpha: 0.48),
+                                                  fontSize: 12.5,
+                                                  height: 1.4,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                          ],
-                        )
-                      else
-                        GestureDetector(
-                          key: const Key('home_plan_content_tap'),
-                          behavior: HitTestBehavior.opaque,
-                          onTap: onEdit,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Text(
-                              '+ 写下此刻的短期目标...',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: HakimiColors.textSecondary
-                                    .withValues(alpha: 0.48),
-                                fontSize: 12.5,
-                                height: 1.4,
-                              ),
-                            ),
                           ),
                         ),
+                      ],
                     ],
                   ),
-                ),
-              ],
+                  // Thin glowing violet accent border anchored flush to the left screen edge.
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: 2.2,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              HakimiColors.softLavender
+                                  .withValues(alpha: 0.90),
+                              HakimiColors.primaryPurple
+                                  .withValues(alpha: 0.34),
+                            ],
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: HakimiColors.primaryPurple
+                                  .withValues(alpha: 0.52),
+                              blurRadius: 8,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
