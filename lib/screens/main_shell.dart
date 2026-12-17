@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 import '../widgets/unboxing_ceremony_overlay.dart';
 import 'books_screen.dart';
 import 'home_screen.dart';
@@ -36,6 +37,21 @@ class _MainShellState extends State<MainShell> {
   bool _showCeremony = false;
   bool _ceremonyIsReplay = false;
   int _ceremonySessionId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncHapticPreference();
+  }
+
+  Future<void> _syncHapticPreference() async {
+    try {
+      final enabled = await widget.repository.getHapticEnabled();
+      AppHaptics.setEnabled(enabled);
+    } catch (_) {
+      // Keep default off if preference lookup fails.
+    }
+  }
 
   void _triggerGlobalRefresh() {
     setState(() {

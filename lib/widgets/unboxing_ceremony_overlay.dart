@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 import 'intro_video_layer.dart';
 
 /// Fullscreen 4-stage parcel unboxing check-in ceremony overlay:
@@ -167,7 +167,7 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
 
   void _startCeremony() {
     if (_started) return;
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     setState(() {
       _started = true;
     });
@@ -188,7 +188,7 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
 
     if (!_ignitionHapticFired && t >= 0.63) {
       _ignitionHapticFired = true;
-      HapticFeedback.lightImpact();
+      AppHaptics.lightImpact();
     }
 
     if (!_checkInTriggered && t >= 0.80) {
@@ -227,7 +227,7 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
     final finaleT = 0.40 + _videoFinaleController.value * 0.43;
     if (finaleT >= 0.63) {
       _ignitionHapticFired = true;
-      HapticFeedback.lightImpact();
+      AppHaptics.lightImpact();
     }
   }
 

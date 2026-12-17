@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 import '../widgets/offline_dict_sheet.dart';
 import 'learn_screen.dart';
 import 'plan_history_screen.dart';
@@ -267,7 +267,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _handleCatTap() {
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     _catPulseController.forward(from: 0.0);
     _tapSparkController.forward(from: 0.0);
 
@@ -329,7 +329,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _cancelPlanAutoCollapse();
     if (_planExpanded == expanded) return;
     if (withHaptic) {
-      HapticFeedback.selectionClick();
+      AppHaptics.selectionClick();
     }
     setState(() {
       _planExpanded = expanded;
@@ -360,7 +360,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _cycleHeartbeatPreview() {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final nextLevel = _effectiveActivityLevel.next;
     setState(() {
       _previewActivityLevel = nextLevel;
@@ -488,7 +488,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     setState(() {
       _completingPlan = true;
     });
-    HapticFeedback.lightImpact();
+    AppHaptics.lightImpact();
 
     try {
       await _planCompleteController.forward(from: 0.0);

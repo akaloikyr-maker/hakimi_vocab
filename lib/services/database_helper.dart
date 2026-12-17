@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../utils/app_haptics.dart';
 import 'study_engine.dart';
 
 /// Singleton database service managing:
@@ -43,6 +44,22 @@ class DatabaseHelper {
   static const String _prefDailyReviewCap = 'hakimi_daily_review_cap';
   static const String _prefBookSortMode = 'hakimi_book_sort_mode';
   static const String _prefPronunciationAccent = 'hakimi_pronunciation_accent';
+  static const String _prefHapticEnabled = 'hakimi_haptic_enabled';
+
+  /// Keys preserved when clearing user study data so app preferences & vocab
+  /// asset sync metadata remain intact.
+  static const Set<String> _preservedPreferenceKeys = {
+    _prefVocabSchemaVersion,
+    _prefVocabBuiltAt,
+    _prefLastCheckedAppBuild,
+    _prefSelectedBookId,
+    _prefNickname,
+    _prefDailyNewGoal,
+    _prefDailyReviewCap,
+    _prefBookSortMode,
+    _prefPronunciationAccent,
+    _prefHapticEnabled,
+  };
 
   /// Default active wordbook ID bound on first launch.
   static const String defaultBookId = 'cet46_core';
@@ -63,6 +80,10 @@ class DatabaseHelper {
   /// Default pronunciation accent preference (`'us'` or `'uk'`).
   static const PronunciationAccent defaultPronunciationAccent =
       UserPreferences.defaultPronunciationAccent;
+
+  /// Default interactive haptic feedback toggle (disabled by default).
+  static const bool defaultHapticEnabled =
+      UserPreferences.defaultHapticEnabled;
 
   static const int _sqlChunkSize = 500;
 
@@ -1589,6 +1610,22 @@ class DatabaseHelper {
     await prefs.setString(_prefPronunciationAccent, accent.storageKey);
   }
 
+  /// Returns the persisted interactive haptic feedback switch, defaulting to
+  /// [defaultHapticEnabled] (`false`), and synchronizes [AppHaptics].
+  Future<bool> getHapticEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(_prefHapticEnabled) ?? defaultHapticEnabled;
+    AppHaptics.setEnabled(enabled);
+    return enabled;
+  }
+
+  /// Persists the interactive haptic feedback switch and updates [AppHaptics].
+  Future<void> setHapticEnabled(bool enabled) async {
+    AppHaptics.setEnabled(enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefHapticEnabled, enabled);
+  }
+
   /// Reads all unified user preferences in one SharedPreferences lookup.
   Future<UserPreferences> getUserPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1597,6 +1634,9 @@ class DatabaseHelper {
     final rawReviewCap = prefs.getInt(_prefDailyReviewCap);
     final rawSortMode = prefs.getString(_prefBookSortMode);
     final rawAccent = prefs.getString(_prefPronunciationAccent);
+    final hapticEnabled =
+        prefs.getBool(_prefHapticEnabled) ?? defaultHapticEnabled;
+    AppHaptics.setEnabled(hapticEnabled);
 
     return UserPreferences(
       nickname: (rawNickname != null && rawNickname.isNotEmpty)
@@ -1610,7 +1650,123 @@ class DatabaseHelper {
           : defaultDailyReviewCap,
       bookSortMode: BookSortMode.fromStorageKey(rawSortMode),
       pronunciationAccent: PronunciationAccent.fromStorageKey(rawAccent),
+      hapticEnabled: hapticEnabled,
     );
+  }
+
+  /// Clears all user-generated study data (`word_progress`, `daily_logs`,
+  /// `custom_words`, `user_plans` in `user_data.db`, plus any residual
+  /// check-in/progress cache keys in `SharedPreferences`), while preserving
+  /// the read-only `vocab.db` dictionary and all user preferences.
+  Future<void> clearAllUserData() async {
+    final db = await userDatabase;
+    await db.transaction((txn) async {
+      await txn.delete('word_progress');
+      await txn.delete('daily_logs');
+      await txn.delete('custom_words');
+      await txn.delete('user_plans');
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    final keysToRemove = <String>[
+      for (final key in prefs.getKeys())
+        if (!_preservedPreferenceKeys.contains(key) &&
+            (key.startsWith('hakimi_') ||
+                key.contains('checkin') ||
+                key.contains('check_in') ||
+                key.contains('streak') ||
+                key.contains('progress') ||
+                key.contains('daily_log') ||
+                key.contains('review') ||
+                key.contains('learn') ||
+                key.contains('study_')))
+          key,
+    ];
+    for (final key in keysToRemove) {
+      await prefs.remove(key);
+    }
+  }
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  /// Seeds [count] due review words from [bookId] into `user_data.db` ->
+  /// `word_progress` for temporary v0.4.1 review testing:
+  /// - First 20 words: `learning`, `stage = 1..3`
+  /// - Next 5 words: `learning`, `stage = 5`
+  /// - Last 5 words: `mastered`, `stage = 6`
+  Future<int> seedTemporaryReviewWordsForBook(
+    String bookId, {
+    int count = 30,
+    DateTime? now,
+  }) async {
+    if (count <= 0) return 0;
+    final allBookWordIds = await getBookWordIds(bookId);
+    if (allBookWordIds.isEmpty) return 0;
+
+    final selectedIds = allBookWordIds.take(count).toList(growable: false);
+    final effectiveNow = now ?? DateTime.now();
+    final learnedDate = SpacedRepetitionScheduler.formatCalendarDate(
+      SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -3),
+    );
+    final yesterdayMidnight =
+        SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -1);
+    final nowUtc = effectiveNow.toUtc();
+    final lastReviewedUtc = yesterdayMidnight.toUtc();
+
+    final existingMap = await getWordProgressMap(selectedIds);
+    final masteredCount =
+        selectedIds.length >= 30 ? 5 : (selectedIds.length >= 3 ? 1 : 0);
+    final stage5Count =
+        selectedIds.length >= 30 ? 5 : (selectedIds.length >= 3 ? 1 : 0);
+    final regularLearningCount =
+        selectedIds.length - masteredCount - stage5Count;
+
+    final db = await userDatabase;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (var i = 0; i < selectedIds.length; i++) {
+        final wordId = selectedIds[i];
+        final existing = existingMap[wordId];
+
+        final WordLearningStatus status;
+        final int stage;
+        if (i < regularLearningCount) {
+          status = WordLearningStatus.learning;
+          stage = (i % 3) + 1;
+        } else if (i < regularLearningCount + stage5Count) {
+          status = WordLearningStatus.learning;
+          stage = 5;
+        } else {
+          status = WordLearningStatus.mastered;
+          stage = SpacedRepetitionScheduler.masteredStageThreshold;
+        }
+
+        final intervalDays = SpacedRepetitionScheduler.intervalDaysForStage(
+          stage,
+        );
+        final progress = WordProgress(
+          wordId: wordId,
+          stability: intervalDays.toDouble(),
+          difficulty: existing?.difficulty ?? 0.0,
+          nextReviewAt: yesterdayMidnight,
+          reps: math.max(existing?.reps ?? 0, stage),
+          lapseCount: existing?.lapseCount ?? 0,
+          stage: stage,
+          learnedDate: learnedDate,
+          lastReviewedAt: lastReviewedUtc,
+          status: status,
+          isStarred: existing?.isStarred ?? false,
+          updatedAt: nowUtc,
+        );
+        batch.insert(
+          'word_progress',
+          progress.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+
+    return selectedIds.length;
   }
 
   /// Counts words in [bookId] currently due for review (`status IN ('学习中', '已掌握')`,

@@ -22,6 +22,8 @@ class SessionSummaryView extends StatelessWidget {
     required this.onReturnHome,
     this.deferredReviewCount = 0,
     this.dueReviewCount = 0,
+    this.spellingWordCount = 0,
+    this.onStartSpelling,
     this.onGoToReview,
     this.onLearnMore,
     this.extraBatchSize = 10,
@@ -33,6 +35,8 @@ class SessionSummaryView extends StatelessWidget {
   final int streakDays;
   final int deferredReviewCount;
   final int dueReviewCount;
+  final int spellingWordCount;
+  final VoidCallback? onStartSpelling;
   final VoidCallback onReturnHome;
   final VoidCallback? onGoToReview;
   final VoidCallback? onLearnMore;
@@ -147,6 +151,29 @@ class SessionSummaryView extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 28),
+              if (onStartSpelling != null && spellingWordCount > 0) ...[
+                FilledButton.icon(
+                  key: const Key('summary_spelling_btn'),
+                  onPressed: onStartSpelling,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.starGold,
+                    foregroundColor: const Color(0xFF1A1405),
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
+                  label: Text(
+                    '拼写巩固本轮单词（$spellingWordCount 词）',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               if (onGoToReview != null && dueReviewCount > 0) ...[
                 FilledButton(
                   key: const Key('summary_go_review_btn'),

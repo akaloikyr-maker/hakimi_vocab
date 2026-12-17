@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 
 /// Minimalist dark-starry archive screen ("星光足迹") presenting completed
 /// short-term plans in reverse chronological timeline order with swipe-to-delete.
@@ -57,7 +57,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
   }
 
   Future<void> _handleDeletePlan(UserPlan plan) async {
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _plans = _plans
           .where((item) => item.id != plan.id)

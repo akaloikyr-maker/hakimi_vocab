@@ -161,6 +161,7 @@ class ProfileOverviewData {
     this.dailyReviewCap = UserPreferences.defaultDailyReviewCap,
     this.completedPlanCount = 0,
     this.pronunciationAccent = UserPreferences.defaultPronunciationAccent,
+    this.hapticEnabled = UserPreferences.defaultHapticEnabled,
   });
 
   final UserStudyStats userStats;
@@ -172,6 +173,7 @@ class ProfileOverviewData {
   final int dailyReviewCap;
   final int completedPlanCount;
   final PronunciationAccent pronunciationAccent;
+  final bool hapticEnabled;
 
   /// Remaining unlearned words in the active wordbook.
   int get remainingUnlearnedInCurrentBook {
@@ -217,6 +219,15 @@ abstract class VocabRepository {
   Future<PronunciationAccent> getPronunciationAccent();
 
   Future<void> updatePronunciationAccent(PronunciationAccent accent);
+
+  Future<bool> getHapticEnabled();
+
+  Future<void> updateHapticEnabled(bool enabled);
+
+  Future<void> clearAllUserData();
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  Future<int> seedTemporaryReviewWords({int count = 30});
 
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30});
 
@@ -436,6 +447,31 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<bool> getHapticEnabled() {
+    return _db.getHapticEnabled();
+  }
+
+  @override
+  Future<void> updateHapticEnabled(bool enabled) {
+    return _db.setHapticEnabled(enabled);
+  }
+
+  @override
+  Future<void> clearAllUserData() {
+    return _db.clearAllUserData();
+  }
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  @override
+  Future<int> seedTemporaryReviewWords({int count = 30}) async {
+    final activeBook = await _resolveActiveBook();
+    return _db.seedTemporaryReviewWordsForBook(
+      activeBook.id,
+      count: count,
+    );
+  }
+
+  @override
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30}) {
     return _db.searchWords(query, limit: limit);
   }
@@ -492,6 +528,7 @@ class SqliteVocabRepository implements VocabRepository {
       dailyReviewCap: prefs.dailyReviewCap,
       completedPlanCount: results[4] as int,
       pronunciationAccent: prefs.pronunciationAccent,
+      hapticEnabled: prefs.hapticEnabled,
     );
   }
 

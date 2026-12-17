@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 import '../widgets/hakimi_mascot.dart';
 import 'plan_history_screen.dart';
 
@@ -47,6 +48,9 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   ProfileOverviewData? _overview;
   bool _loading = true;
+  bool _clearingUserData = false;
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  bool _seedingReviewWords = false;
 
   @override
   void initState() {
@@ -68,6 +72,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
     try {
       final data = await widget.repository.loadProfileOverview();
+      AppHaptics.setEnabled(data.hapticEnabled);
       if (!mounted) return;
       setState(() {
         _overview = data;
@@ -123,7 +128,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _handleSelectAccent(PronunciationAccent accent) async {
     final current = _overview;
     if (current == null || current.pronunciationAccent == accent) return;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _overview = ProfileOverviewData(
         userStats: current.userStats,
@@ -135,11 +140,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
         dailyReviewCap: current.dailyReviewCap,
         completedPlanCount: current.completedPlanCount,
         pronunciationAccent: accent,
+        hapticEnabled: current.hapticEnabled,
       );
     });
     await widget.repository.updatePronunciationAccent(accent);
     if (!mounted) return;
     await _loadOverview(silent: true);
+  }
+
+  Future<void> _handleToggleHaptic(bool enabled) async {
+    final current = _overview;
+    if (current == null || current.hapticEnabled == enabled) return;
+    AppHaptics.setEnabled(enabled);
+    if (enabled) {
+      AppHaptics.selectionClick();
+    }
+    setState(() {
+      _overview = ProfileOverviewData(
+        userStats: current.userStats,
+        metadata: current.metadata,
+        currentBook: current.currentBook,
+        currentBookProgress: current.currentBookProgress,
+        nickname: current.nickname,
+        dailyNewGoal: current.dailyNewGoal,
+        dailyReviewCap: current.dailyReviewCap,
+        completedPlanCount: current.completedPlanCount,
+        pronunciationAccent: current.pronunciationAccent,
+        hapticEnabled: enabled,
+      );
+    });
+    await widget.repository.updateHapticEnabled(enabled);
+    if (!mounted) return;
+    await _loadOverview(silent: true);
+  }
+
+  Future<void> _handleClearUserData() async {
+    if (_clearingUserData) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (_) => const _ClearUserDataConfirmDialog(),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _clearingUserData = true);
+    try {
+      await widget.repository.clearAllUserData();
+      if (!mounted) return;
+      await _loadOverview(silent: true);
+      if (!mounted) return;
+      widget.onGoalUpdated();
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        const SnackBar(
+          duration: Duration(milliseconds: 2200),
+          content: Text('已清除所有用户学习数据'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _clearingUserData = false);
+      }
+    }
+  }
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  Future<void> _handleSeedTemporaryReviewWords() async {
+    if (_seedingReviewWords) return;
+    setState(() => _seedingReviewWords = true);
+    try {
+      final seededCount =
+          await widget.repository.seedTemporaryReviewWords(count: 30);
+      if (!mounted) return;
+      AppHaptics.selectionClick();
+      await _loadOverview(silent: true);
+      if (!mounted) return;
+      widget.onGoalUpdated();
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          duration: const Duration(milliseconds: 2600),
+          content: Text('已生成 $seededCount 个到期复习词，可返回主页进入复习测试'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _seedingReviewWords = false);
+      }
+    }
   }
 
   Future<void> _openPlanHistory() async {
@@ -589,6 +679,62 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 12),
+              // Interactive haptic feedback preference (disabled by default).
+              StarryGlassCard(
+                key: const Key('profile_haptic_card'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 9,
+                ),
+                borderRadius: 20,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.vibration_rounded,
+                      size: 18,
+                      color: HakimiColors.softLavender.withValues(alpha: 0.88),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        '交互震动反馈',
+                        style: TextStyle(
+                          color: HakimiColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('profile_haptic_switch'),
+                      value: data.hapticEnabled,
+                      onChanged: _handleToggleHaptic,
+                      thumbColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return HakimiColors.textPrimary;
+                        }
+                        return HakimiColors.textSecondary;
+                      }),
+                      trackColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return HakimiColors.primaryPurple
+                              .withValues(alpha: 0.65);
+                        }
+                        return HakimiColors.bgDeep.withValues(alpha: 0.9);
+                      }),
+                      trackOutlineColor:
+                          WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return HakimiColors.softLavender
+                              .withValues(alpha: 0.55);
+                        }
+                        return HakimiColors.borderSubtle;
+                      }),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 16),
               // Offline database overview card.
               StarryGlassCard(
@@ -652,6 +798,163 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       tag: '即将上线',
                     ),
                   ],
+                ),
+              ),
+              // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+              const SizedBox(height: 16),
+              // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+              StarryGlassCard(
+                key: const Key('profile_temp_seed_review_btn'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 14,
+                ),
+                borderRadius: 20,
+                onTap:
+                    _seedingReviewWords ? null : _handleSeedTemporaryReviewWords,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.science_outlined,
+                      size: 19,
+                      color: HakimiColors.starCyan.withValues(alpha: 0.9),
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: HakimiColors.warmAmber
+                                      .withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(99),
+                                  border: Border.all(
+                                    color: HakimiColors.warmAmber
+                                        .withValues(alpha: 0.42),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: const Text(
+                                  'v0.4.1 测试',
+                                  style: TextStyle(
+                                    color: HakimiColors.warmAmber,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            '临时测试：生成 30 个待复习词（下版移除）',
+                            style: TextStyle(
+                              color: HakimiColors.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (_seedingReviewWords)
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: HakimiColors.starCyan,
+                        ),
+                      )
+                    else
+                      Icon(
+                        Icons.arrow_forward_ios_rounded,
+                        size: 13,
+                        color: HakimiColors.starCyan.withValues(alpha: 0.75),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              // Permanent danger action: clear all user-generated study data.
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: const Key('profile_clear_user_data_btn'),
+                  onTap: _clearingUserData ? null : _handleClearUserData,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 15,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF23131E).withValues(alpha: 0.84),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: const Color(0xFFF87171).withValues(alpha: 0.34),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 19,
+                          color: const Color(0xFFF87171).withValues(alpha: 0.92),
+                        ),
+                        const SizedBox(width: 11),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '清除用户学习数据',
+                                style: TextStyle(
+                                  color: Color(0xFFFCA5A5),
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                '清空打卡、背词与复习进度、生词本与计划，不影响词库与基础偏好',
+                                style: TextStyle(
+                                  color: HakimiColors.textMuted,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (_clearingUserData)
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Color(0xFFF87171),
+                            ),
+                          )
+                        else
+                          Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            size: 13,
+                            color:
+                                const Color(0xFFF87171).withValues(alpha: 0.72),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -1384,7 +1687,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                     selectedIndex: _newIndex,
                     accentColor: HakimiColors.softLavender,
                     onSelectedIndexChanged: (index) {
-                      HapticFeedback.selectionClick();
+                      AppHaptics.selectionClick();
                       setState(() => _newIndex = index);
                     },
                     onSelectedItemTap: (index) {
@@ -1484,7 +1787,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                     selectedIndex: _reviewIndex,
                     accentColor: HakimiColors.starCyan,
                     onSelectedIndexChanged: (index) {
-                      HapticFeedback.selectionClick();
+                      AppHaptics.selectionClick();
                       setState(() => _reviewIndex = index);
                     },
                     onSelectedItemTap: (index) {
@@ -1948,6 +2251,112 @@ class _ReservedSlotRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ClearUserDataConfirmDialog extends StatelessWidget {
+  const _ClearUserDataConfirmDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      key: const Key('clear_user_data_dialog'),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: HakimiColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: const Color(0xFFF87171).withValues(alpha: 0.42),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.56),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: const Color(0xFFF87171).withValues(alpha: 0.36),
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: Color(0xFFF87171),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    '确认清除用户学习数据？',
+                    style: TextStyle(
+                      color: HakimiColors.textPrimary,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              '此操作将清空累计与连续打卡天数、所有背词与复习进度、生词本收藏以及短期计划记录，且无法恢复。\n\n不会影响离线词库本体，也不会清除你的昵称、默认发音、震动反馈、词书排序与每日学习目标设置。',
+              style: TextStyle(
+                color: HakimiColors.textSecondary,
+                fontSize: 13,
+                height: 1.55,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  key: const Key('clear_user_data_cancel_btn'),
+                  onPressed: () => Navigator.of(context).pop(false),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HakimiColors.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('clear_user_data_confirm_btn'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFEF4444),
+                    foregroundColor: HakimiColors.textPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '确认清除',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

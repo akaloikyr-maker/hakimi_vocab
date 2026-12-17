@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hakimi_vocab/main.dart';
@@ -7,12 +8,14 @@ import 'package:hakimi_vocab/models/user_data_models.dart';
 import 'package:hakimi_vocab/models/vocab_models.dart';
 import 'package:hakimi_vocab/screens/books_screen.dart';
 import 'package:hakimi_vocab/screens/profile_screen.dart';
+import 'package:hakimi_vocab/screens/spelling_practice_screen.dart';
 import 'package:hakimi_vocab/screens/word_detail_screen.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/study_engine.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
-import 'package:hakimi_vocab/widgets/scrambled_spelling_view.dart';
+import 'package:hakimi_vocab/utils/app_haptics.dart';
+import 'package:hakimi_vocab/widgets/native_spelling_view.dart';
 import 'package:hakimi_vocab/widgets/unboxing_ceremony_overlay.dart';
 import 'package:hakimi_vocab/widgets/word_detail_content.dart';
 
@@ -28,6 +31,7 @@ class _FakeVocabRepository implements VocabRepository {
     int? initialDailyNewGoal,
     int initialTodayNewCount = 4,
     int initialTodayReviewCount = 6,
+    bool initialHapticEnabled = UserPreferences.defaultHapticEnabled,
     this.useDynamicStudyStats = false,
   })  : _checkedInToday = initiallyCheckedIn,
         _totalCheckedInDays = initialTotalDays,
@@ -35,7 +39,8 @@ class _FakeVocabRepository implements VocabRepository {
         _dailyNewGoal =
             initialDailyNewGoal ?? UserPreferences.defaultDailyNewGoal,
         _todayNewCount = initialTodayNewCount,
-        _todayReviewCount = initialTodayReviewCount {
+        _todayReviewCount = initialTodayReviewCount,
+        _hapticEnabled = initialHapticEnabled {
     if (initialActivePlan != null) {
       _plans.add(initialActivePlan);
     }
@@ -281,10 +286,12 @@ class _FakeVocabRepository implements VocabRepository {
   BookSortMode _bookSortMode = UserPreferences.defaultBookSortMode;
   PronunciationAccent _pronunciationAccent =
       UserPreferences.defaultPronunciationAccent;
+  bool _hapticEnabled;
   bool _checkedInToday;
   int _totalCheckedInDays;
   int _streakDays;
   int checkInCalls = 0;
+  int clearUserDataCalls = 0;
   final Set<int> _notebookIds = <int>{};
   final Map<int, WordLearningStatus> _wordStatusById =
       <int, WordLearningStatus>{};
@@ -429,6 +436,7 @@ class _FakeVocabRepository implements VocabRepository {
       dailyReviewCap: _dailyReviewCap,
       bookSortMode: _bookSortMode,
       pronunciationAccent: _pronunciationAccent,
+      hapticEnabled: _hapticEnabled,
     );
   }
 
@@ -472,6 +480,97 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<void> updatePronunciationAccent(PronunciationAccent accent) async {
     _pronunciationAccent = accent;
+  }
+
+  @override
+  Future<bool> getHapticEnabled() async {
+    AppHaptics.setEnabled(_hapticEnabled);
+    return _hapticEnabled;
+  }
+
+  @override
+  Future<void> updateHapticEnabled(bool enabled) async {
+    _hapticEnabled = enabled;
+    AppHaptics.setEnabled(enabled);
+  }
+
+  @override
+  Future<void> clearAllUserData() async {
+    clearUserDataCalls++;
+    _checkedInToday = false;
+    _totalCheckedInDays = 0;
+    _streakDays = 0;
+    _todayNewCount = 0;
+    _todayReviewCount = 0;
+    _notebookIds.clear();
+    _wordStatusById.clear();
+    _wordProgressById.clear();
+    _plans.clear();
+    for (final book in _books) {
+      _bookProgressById[book.id] = BookProgressStats(
+        bookId: book.id,
+        totalWords: book.wordCount,
+        unlearnedCount: book.wordCount,
+        learningCount: 0,
+        masteredCount: 0,
+        slashedCount: 0,
+      );
+    }
+  }
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  @override
+  Future<int> seedTemporaryReviewWords({int count = 30}) async {
+    if (count <= 0 || _dictionary.isEmpty) return 0;
+    final selectedWords = _dictionary.take(count).toList(growable: false);
+    final effectiveNow = DateTime.now();
+    final learnedDate = SpacedRepetitionScheduler.formatCalendarDate(
+      SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -3),
+    );
+    final yesterdayMidnight =
+        SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -1);
+    final nowUtc = effectiveNow.toUtc();
+    final lastReviewedUtc = yesterdayMidnight.toUtc();
+
+    final masteredCount =
+        selectedWords.length >= 30 ? 5 : (selectedWords.length >= 3 ? 1 : 0);
+    final stage5Count =
+        selectedWords.length >= 30 ? 5 : (selectedWords.length >= 3 ? 1 : 0);
+    final regularLearningCount =
+        selectedWords.length - masteredCount - stage5Count;
+
+    for (var i = 0; i < selectedWords.length; i++) {
+      final entry = selectedWords[i];
+      final WordLearningStatus status;
+      final int stage;
+      if (i < regularLearningCount) {
+        status = WordLearningStatus.learning;
+        stage = (i % 3) + 1;
+      } else if (i < regularLearningCount + stage5Count) {
+        status = WordLearningStatus.learning;
+        stage = 5;
+      } else {
+        status = WordLearningStatus.mastered;
+        stage = SpacedRepetitionScheduler.masteredStageThreshold;
+      }
+      final progress = WordProgress(
+        wordId: entry.id,
+        stability: SpacedRepetitionScheduler.intervalDaysForStage(stage)
+            .toDouble(),
+        nextReviewAt: yesterdayMidnight,
+        reps: stage,
+        stage: stage,
+        learnedDate: learnedDate,
+        lastReviewedAt: lastReviewedUtc,
+        status: status,
+        isStarred: _notebookIds.contains(entry.id),
+        updatedAt: nowUtc,
+      );
+      _wordProgressById[entry.id] = progress;
+      _wordStatusById[entry.id] = status;
+    }
+
+    return selectedWords.length;
   }
 
   @override
@@ -576,6 +675,7 @@ class _FakeVocabRepository implements VocabRepository {
       dailyReviewCap: _dailyReviewCap,
       completedPlanCount: _sortedCompletedPlans.length,
       pronunciationAccent: _pronunciationAccent,
+      hapticEnabled: _hapticEnabled,
     );
   }
 
@@ -1773,7 +1873,7 @@ void main() {
   );
 
   testWidgets(
-    'Home -> LearnScreen supports one-tap slash, full 3-stage flow, Hakimi summary, and live refresh on Home & Profile',
+    'Home -> LearnScreen supports one-tap slash, v0.4.1 3-stage flow, anti-slip undo, Hakimi summary with spelling entry, and live refresh on Home & Profile',
     (WidgetTester tester) async {
       const studyWords = [
         WordEntry(
@@ -1872,6 +1972,8 @@ void main() {
 
       expect(find.byKey(const Key('learn_screen')), findsOneWidget);
       expect(find.byKey(const Key('learn_stage1_word')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage_dots')), findsOneWidget);
+      expect(find.byKey(const Key('learn_reveal_answer_btn')), findsOneWidget);
       expect(find.text('abandon'), findsOneWidget);
       expect(find.text('0/2'), findsOneWidget);
       // Zero exam tag capsules in minimalist study view.
@@ -1886,28 +1988,68 @@ void main() {
       expect(find.text('1/2'), findsOneWidget);
       expect(find.text('desert'), findsOneWidget);
 
-      // Stage 1 on 'desert': tap correct Chinese meaning.
-      await tester.tap(find.text('n. 沙漠'));
+      // Top-right ↩ button opens previous completed word ('abandon') detail view.
+      await tester.tap(find.byKey(const Key('learn_prev_word_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('abandon'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('word_detail_back_btn')));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 
-      // Stage 2 on 'desert': shows Chinese meaning, tap correct English option.
-      expect(find.byKey(const Key('learn_stage2_meaning')), findsOneWidget);
-      await tester.tap(find.text('desert'));
-      await tester.pump(const Duration(milliseconds: 350));
+      // Stage 1 on 'desert': tap correct Chinese meaning -> mandatory detail view with '记错了'.
+      await tester.tap(find.text('沙漠'));
+      await tester.pump(const Duration(milliseconds: 320));
 
-      // Stage 3 on 'desert': ScrambledSpellingView appears; complete via hint button.
-      expect(find.byType(ScrambledSpellingView), findsOneWidget);
-      for (var i = 0; i < 'desert'.length; i++) {
-        await tester.tap(find.byKey(const Key('spelling_hint_btn')));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      await tester.pump(const Duration(milliseconds: 700));
+      expect(find.byKey(const Key('learn_detail_scroll_view')), findsOneWidget);
+      expect(find.byKey(const Key('learn_detail_undo_btn')), findsOneWidget);
+      expect(find.byKey(const Key('learn_detail_next_btn')), findsOneWidget);
+
+      // Anti-slip '记错了' silently reverts pass back to Stage 1 without popup.
+      await tester.tap(find.byKey(const Key('learn_detail_undo_btn')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('learn_detail_undo_btn')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('learn_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('learn_stage1_word')), findsOneWidget);
+
+      // Stage 1 pass -> detail -> '下一词' -> Stage 2 (context recall with English fallback).
+      await tester.tap(find.text('沙漠'));
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.tap(find.byKey(const Key('learn_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('learn_stage2_word')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage2_blurred_bars')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage2_context_card')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage2_hint_btn')), findsOneWidget);
+      expect(find.text('提示一下'), findsOneWidget);
+
+      // Stage 2 '认识' -> mandatory detail -> '下一词' -> Stage 3 (bare word).
+      await tester.tap(find.byKey(const Key('learn_btn_know')));
       await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byKey(const Key('learn_detail_scroll_view')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('learn_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
 
-      // Session finishes -> Hakimi summary view displays metrics.
+      expect(find.byKey(const Key('learn_stage3_word')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage3_blurred_bars')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage3_hint')), findsOneWidget);
+
+      // Stage 3 '认识' -> mandatory detail -> '下一词' -> Hakimi summary view.
+      await tester.tap(find.byKey(const Key('learn_btn_know')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byKey(const Key('learn_detail_scroll_view')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('learn_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Session finishes -> Hakimi summary view displays metrics & optional spelling entry.
       expect(find.byKey(const Key('session_summary_view')), findsOneWidget);
       expect(find.byKey(const Key('summary_hakimi_sprite')), findsOneWidget);
       expect(find.text('本轮新词已点亮'), findsOneWidget);
+      expect(find.byKey(const Key('summary_spelling_btn')), findsOneWidget);
+      expect(find.text('拼写巩固本轮单词（1 词）'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const Key('summary_stat_completed')),
@@ -1952,7 +2094,7 @@ void main() {
   );
 
   testWidgets(
-    'ScrambledSpellingView highlights 1-edit tolerantMatch in amber with single continue button and escalates mismatch',
+    'NativeSpellingView & SpellingPracticeScreen use native keyboard input, submit-only evaluation, tolerant amber diff, and mismatch detail requeue',
     (WidgetTester tester) async {
       const envWord = WordEntry(
         id: 301,
@@ -1977,94 +2119,122 @@ void main() {
         syllableWord: 'en·vi·ron·ment',
         distractors: [],
       );
-
-      final rng = math.Random(7);
-      final expectedPuzzle = SpellingEvaluator.buildPuzzle(
-        envWord.word,
-        random: math.Random(7),
+      const hyphenWord = WordEntry(
+        id: 302,
+        word: 'well-known',
+        wordLower: 'well-known',
+        phoneticUk: 'ˌwel ˈnəʊn',
+        phoneticUs: 'ˌwel ˈnoʊn',
+        translation: 'adj. 著名的；众所周知的',
+        definition: 'known widely or thoroughly',
+        pos: 'adj',
+        collins: 4,
+        oxford: 1,
+        tags: 'gk cet4',
+        bnc: 1200,
+        frq: 1100,
+        exchange: '',
+        sentences: [],
+        phrases: [],
+        synonyms: [],
+        relWords: [],
+        remMethod: '',
+        syllableWord: '',
+        distractors: [],
       );
-      SpellingEvaluation? capturedEval;
-      String? capturedInput;
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        customDictionary: const [envWord, hyphenWord],
+      );
+      final spokenCalls = <(String, String)>[];
 
       await tester.pumpWidget(
         MaterialApp(
           theme: HakimiTheme.darkTheme,
-          home: Scaffold(
-            backgroundColor: HakimiColors.bgVoid,
-            body: ScrambledSpellingView(
-              entry: envWord,
-              random: rng,
-              onCompleted: (input, eval) {
-                capturedInput = input;
-                capturedEval = eval;
-              },
-            ),
+          home: SpellingPracticeScreen(
+            words: const [envWord, hyphenWord],
+            repository: repo,
+            random: math.Random(7),
+            exactAdvanceDelay: const Duration(milliseconds: 120),
+            mismatchDelay: const Duration(milliseconds: 100),
+            onSpeak: (text, {String language = 'en-US'}) async {
+              spokenCalls.add((text, language));
+            },
           ),
         ),
       );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Native TextField configured with autofocus + disabled autocorrect/suggestions; zero scrambled tiles.
+      expect(find.byType(NativeSpellingView), findsOneWidget);
+      expect(find.byKey(const Key('spelling_tile_0')), findsNothing);
+      final textField = tester.widget<TextField>(
+        find.byKey(const Key('spelling_native_input')),
+      );
+      expect(textField.autofocus, isTrue);
+      expect(textField.autocorrect, isFalse);
+      expect(textField.enableSuggestions, isFalse);
+      expect(textField.textCapitalization, TextCapitalization.none);
+
+      // Typing does NOT evaluate before tapping '提交'.
+      await tester.enterText(
+        find.byKey(const Key('spelling_native_input')),
+        'enviornment',
+      );
       await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const Key('spelling_tolerant_banner')), findsNothing);
+      expect(find.text('0/2'), findsOneWidget);
 
-      // Deliberately spell "enviornment" (1 adjacent transposition at indices 4,5).
-      const typoAttempt = 'enviornment';
-      final usedIds = <int>{};
-      for (var i = 0; i < typoAttempt.length; i++) {
-        final ch = typoAttempt[i];
-        final tile = expectedPuzzle.scrambledTiles.firstWhere(
-          (t) => t.letter == ch && !usedIds.contains(t.id),
-        );
-        usedIds.add(tile.id);
-        await tester.tap(find.byKey(Key('spelling_tile_${tile.id}')));
-        await tester.pump(const Duration(milliseconds: 30));
-      }
-
-      // Tolerant amber banner & single continue button appear; callback waits for tap.
+      // Tap '提交' -> 1-edit tolerantMatch highlights amber & waits for '记住了，继续'.
+      await tester.tap(find.byKey(const Key('spelling_submit_btn')));
+      await tester.pump(const Duration(milliseconds: 80));
       expect(find.byKey(const Key('spelling_tolerant_banner')), findsOneWidget);
       expect(find.text('差一点点 · 正确拼写'), findsOneWidget);
       expect(
         find.byKey(const Key('spelling_tolerant_continue_btn')),
         findsOneWidget,
       );
-      expect(capturedEval, isNull);
+      expect(spokenCalls.last.$1, 'environment');
 
-      await tester.ensureVisible(
-        find.byKey(const Key('spelling_tolerant_continue_btn')),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.byKey(const Key('spelling_tolerant_continue_btn')));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 100));
 
-      expect(capturedInput, typoAttempt);
-      expect(capturedEval?.result, SpellingResult.tolerantMatch);
-      expect(capturedEval?.highlightIndices, [4, 5]);
+      // Second word ('well-known') keeps fixed '-' slot and starts at 1/2.
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.text('-'), findsOneWidget);
 
-      // Verify "看答案" escalates as mismatch.
-      SpellingEvaluation? mismatchEval;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: HakimiTheme.darkTheme,
-          home: Scaffold(
-            backgroundColor: HakimiColors.bgVoid,
-            body: ScrambledSpellingView(
-              key: const ValueKey('mismatch_case'),
-              entry: envWord,
-              random: math.Random(3),
-              onCompleted: (_, eval) => mismatchEval = eval,
-            ),
-          ),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
-
-      await tester.ensureVisible(find.byKey(const Key('spelling_reveal_btn')));
-      await tester.pump(const Duration(milliseconds: 80));
+      // Tap '看答案' -> red flash -> enters WordDetailContent review -> '下一词' requeues word.
       await tester.tap(find.byKey(const Key('spelling_reveal_btn')));
-      await tester.pump(const Duration(milliseconds: 360));
-      expect(mismatchEval?.result, SpellingResult.mismatch);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byKey(const Key('spelling_detail_scroll_view')), findsOneWidget);
+      expect(find.text('well-known'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('spelling_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 'well-known' reappears; test '提示首字母', then type full word and submit exactMatch.
+      await tester.tap(find.byKey(const Key('spelling_hint_btn')));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byKey(const Key('spelling_exact_banner')), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('spelling_native_input')),
+        'wellknown',
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tap(find.byKey(const Key('spelling_submit_btn')));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byKey(const Key('spelling_exact_banner')), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byKey(const Key('spelling_completed_view')), findsOneWidget);
+      expect(find.text('本轮拼写已全部通关'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Home -> ReviewScreen handles forgot (detail + 拼写加固) and know ratings, then refreshes Home due count',
+    'Home -> ReviewScreen executes v0.4.1 forgot rescue flow (图一/图二/图三), opens optional spelling from summary, and refreshes Home due count',
     (WidgetTester tester) async {
       final now = DateTime.now();
       final yesterday = now.subtract(const Duration(days: 1));
@@ -2097,7 +2267,11 @@ void main() {
           relWords: [],
           remMethod: '',
           syllableWord: 'a·ban·don',
-          distractors: [],
+          distractors: [
+            WordDistractor(word: 'abundant', translation: 'adj. 丰富的'),
+            WordDistractor(word: 'absorb', translation: 'v. 吸收'),
+            WordDistractor(word: 'abstract', translation: 'adj. 抽象的'),
+          ],
         ),
         WordEntry(
           id: 402,
@@ -2176,28 +2350,20 @@ void main() {
 
       expect(find.byKey(const Key('review_screen')), findsOneWidget);
       expect(find.byKey(const Key('review_recall_word')), findsOneWidget);
+      expect(find.byKey(const Key('review_stage1_blurred_bars')), findsOneWidget);
+      expect(find.text('0/2'), findsOneWidget);
       expect(find.text('abandon'), findsOneWidget);
       expect(find.byKey(const Key('review_slash_btn')), findsOneWidget);
 
-      // Reveal English-only sentence hint without showing Chinese translation.
-      await tester.tap(find.byKey(const Key('review_sentence_hint_btn')));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byKey(const Key('review_sentence_hint_text')), findsOneWidget);
-      expect(find.text('他们不得不弃船逃生。'), findsNothing);
-
-      // Rate '忘记' -> reveals WordDetailContent + schedules in-session spelling reinforcement.
+      // Rate '不认识' -> mandatory detail view with '已打回巩固' + routes to Rescue Branch A.
       await tester.tap(find.byKey(const Key('review_btn_forgot')));
       await tester.pump(const Duration(milliseconds: 150));
 
       expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
       expect(find.byKey(const Key('review_schedule_hint')), findsOneWidget);
-      expect(find.textContaining('拼写加固'), findsOneWidget);
+      expect(find.textContaining('已打回巩固'), findsOneWidget);
 
       // Tap '下一词' -> advances to 'desert' (already mastered, so '熟' slash button is hidden).
-      await tester.ensureVisible(
-        find.byKey(const Key('review_detail_next_btn')),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.byKey(const Key('review_detail_next_btn')));
       await tester.pump(const Duration(milliseconds: 150));
 
@@ -2210,30 +2376,55 @@ void main() {
 
       expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
       expect(find.textContaining('60 天后复查'), findsOneWidget);
-
-      // Tap '下一词' -> inserted '拼写加固' card for 'abandon' appears.
-      await tester.ensureVisible(
-        find.byKey(const Key('review_detail_next_btn')),
-      );
-      await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.byKey(const Key('review_detail_next_btn')));
       await tester.pump(const Duration(milliseconds: 150));
 
-      expect(find.byType(ScrambledSpellingView), findsOneWidget);
-      expect(find.text('拼写加固'), findsOneWidget);
+      // Rescue Branch A -> 支线图一 (rescueStage1) for 'abandon'.
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.byKey(const Key('review_recall_word')), findsOneWidget);
+      expect(find.text('abandon'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('review_btn_know')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('review_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
 
-      // Complete spelling reinforcement for 'abandon'.
-      for (var i = 0; i < 'abandon'.length; i++) {
-        await tester.tap(find.byKey(const Key('spelling_hint_btn')));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      await tester.pump(const Duration(milliseconds: 700));
-      await tester.pump(const Duration(milliseconds: 120));
+      // Rescue Branch A -> 支线图二 (rescueStage2 · 4-choice quiz).
+      expect(find.byKey(const Key('review_rescue2_word')), findsOneWidget);
+      expect(find.byKey(const Key('review_reveal_answer_btn')), findsOneWidget);
+      await tester.tap(find.text('放弃；抛弃'));
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('review_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
 
-      // Summary screen appears -> return to Home -> due review count refreshed to 0.
+      // Rescue Branch A -> 支线图三 (rescueStage3 · 看中想英 with blurred word mask).
+      expect(find.byKey(const Key('review_rescue3_word_mask')), findsOneWidget);
+      expect(find.byKey(const Key('review_rescue3_meaning')), findsOneWidget);
+      expect(find.text('放弃；抛弃'), findsOneWidget);
+      expect(find.byKey(const Key('review_stage3_guide')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('review_btn_know')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('review_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Summary screen appears with optional spelling button -> launch SpellingPracticeScreen & return.
       expect(find.byKey(const Key('session_summary_view')), findsOneWidget);
       expect(find.text('本轮复习已巩固'), findsOneWidget);
+      expect(find.byKey(const Key('summary_spelling_btn')), findsOneWidget);
+      expect(find.text('拼写巩固本轮单词（2 词）'), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('summary_spelling_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const Key('spelling_practice_screen')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('spelling_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Return to Home -> due review count refreshed to 0.
       await tester.ensureVisible(find.byKey(const Key('summary_home_btn')));
       await tester.pump(const Duration(milliseconds: 80));
       await tester.tap(find.byKey(const Key('summary_home_btn')));
@@ -2244,6 +2435,336 @@ void main() {
         find.descendant(
           of: find.byKey(const Key('home_review_card')),
           matching: find.text('0'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Global haptic toggle defaults to off with zero platform vibration, and persists when enabled',
+    (WidgetTester tester) async {
+      AppHaptics.setEnabled(false);
+      final hapticCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          hapticCalls.add(call);
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+        AppHaptics.setEnabled(false);
+      });
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 3,
+        initialStreakDays: 2,
+      );
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      expect(UserPreferences.defaultHapticEnabled, isFalse);
+      expect(AppHaptics.enabled, isFalse);
+      expect(await repo.getHapticEnabled(), isFalse);
+
+      // Navigate to Profile and interact with accent toggle while haptics are OFF.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.ensureVisible(find.byKey(const Key('profile_haptic_card')));
+      await tester.drag(
+        find.byKey(const Key('profile_scroll_view')),
+        const Offset(0, -120),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('交互震动反馈'), findsOneWidget);
+      final initialSwitch = tester.widget<Switch>(
+        find.byKey(const Key('profile_haptic_switch')),
+      );
+      expect(initialSwitch.value, isFalse);
+
+      await tester.tap(find.byKey(const Key('profile_accent_uk_btn')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(hapticCalls, isEmpty);
+
+      // Toggle haptics ON -> persists true and enables platform haptics.
+      await tester.tap(find.byKey(const Key('profile_haptic_switch')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(await repo.getHapticEnabled(), isTrue);
+      expect(AppHaptics.enabled, isTrue);
+      expect(hapticCalls, isNotEmpty);
+
+      final countAfterEnable = hapticCalls.length;
+      await tester.tap(find.byKey(const Key('profile_accent_us_btn')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(hapticCalls.length, greaterThan(countAfterEnable));
+
+      // Toggle haptics OFF -> persists false and suppresses further vibration.
+      final countBeforeDisable = hapticCalls.length;
+      await tester.tap(find.byKey(const Key('profile_haptic_switch')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(await repo.getHapticEnabled(), isFalse);
+      expect(AppHaptics.enabled, isFalse);
+      expect(hapticCalls.length, countBeforeDisable);
+    },
+  );
+
+  testWidgets(
+    'Clear user data dialog resets Home/Profile stats to zero while preserving user preferences',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 9,
+        initialStreakDays: 4,
+        initialDailyNewGoal: 45,
+        initialHapticEnabled: true,
+        useDynamicStudyStats: true,
+        initialActivePlan: UserPlan(
+          id: 1,
+          content: '冲刺四六级核心词',
+          isCompleted: false,
+          createdAt: DateTime.utc(2026, 12, 15),
+        ),
+        initialCompletedPlans: [
+          UserPlan(
+            id: 2,
+            content: '完成 100 词复习',
+            isCompleted: true,
+            createdAt: DateTime.utc(2026, 12, 14),
+            completedAt: DateTime.utc(2026, 12, 15),
+          ),
+        ],
+        initialWordProgress: {
+          101: WordProgress(
+            wordId: 101,
+            stage: 2,
+            status: WordLearningStatus.learning,
+            isStarred: true,
+            updatedAt: DateTime.utc(2026, 12, 16),
+          ),
+          102: WordProgress(
+            wordId: 102,
+            stage: 6,
+            status: WordLearningStatus.mastered,
+            updatedAt: DateTime.utc(2026, 12, 16),
+          ),
+        },
+      );
+      await repo.updateNickname('星穹测试员');
+      await repo.updatePronunciationAccent(PronunciationAccent.uk);
+      await repo.updateBookSortMode(BookSortMode.wordCountDesc);
+      await repo.updateDailyReviewCap(160);
+
+      addTearDown(() => AppHaptics.setEnabled(false));
+
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      expect(find.text('已签 9'), findsOneWidget);
+      expect(find.text('连签 4'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('profile_clear_user_data_btn')),
+        240,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('profile_scroll_view')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(
+        find.byKey(const Key('profile_scroll_view')),
+        const Offset(0, -160),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Cancel keeps user data intact.
+      await tester.tap(find.byKey(const Key('profile_clear_user_data_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.byKey(const Key('clear_user_data_dialog')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('clear_user_data_cancel_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(repo.clearUserDataCalls, 0);
+
+      // Confirm clears all user study data and refreshes Home & Profile.
+      await tester.tap(find.byKey(const Key('profile_clear_user_data_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.tap(find.byKey(const Key('clear_user_data_confirm_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+
+      expect(repo.clearUserDataCalls, 1);
+      expect(find.text('已清除所有用户学习数据'), findsOneWidget);
+      expect(await repo.getActivePlan(), isNull);
+      expect(await repo.getCompletedPlans(), isEmpty);
+      expect(await repo.getWordProgress(101), isNull);
+      expect(await repo.getWordProgress(102), isNull);
+
+      // Basic preferences remain intact.
+      final prefs = await repo.getUserPreferences();
+      expect(prefs.nickname, '星穹测试员');
+      expect(prefs.pronunciationAccent, PronunciationAccent.uk);
+      expect(prefs.hapticEnabled, isTrue);
+      expect(prefs.bookSortMode, BookSortMode.wordCountDesc);
+      expect(prefs.dailyNewGoal, 45);
+      expect(prefs.dailyReviewCap, 160);
+
+      // Home stats refreshed to 0.
+      await tester.tap(find.byKey(const Key('nav_tab_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('已签 0'), findsOneWidget);
+      expect(find.text('连签 0'), findsOneWidget);
+    },
+  );
+
+  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
+  testWidgets(
+    'Temporary v0.4.1 review seed button generates 30 due review words with 20/5/5 stage distribution and refreshes Home',
+    (WidgetTester tester) async {
+      final thirtyWords = List<WordEntry>.generate(
+        30,
+        (index) => WordEntry(
+          id: 500 + index,
+          word: 'word$index',
+          wordLower: 'word$index',
+          phoneticUk: 'wɜːd',
+          phoneticUs: 'wɜːrd',
+          translation: 'n. 测试词 $index',
+          definition: 'test word $index',
+          pos: 'n',
+          collins: 3,
+          oxford: 1,
+          tags: 'cet4',
+          bnc: 1000 + index,
+          frq: 1000 + index,
+          exchange: '',
+          sentences: const [],
+          phrases: const [],
+          synonyms: const [],
+          relWords: const [],
+          remMethod: '',
+          syllableWord: '',
+          distractors: const [],
+        ),
+      );
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 2,
+        initialStreakDays: 2,
+        customDictionary: thirtyWords,
+        initialTodayNewCount: 0,
+        initialTodayReviewCount: 0,
+        useDynamicStudyStats: true,
+      );
+
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Home starts with 0 due reviews.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_review_card')),
+          matching: find.text('0'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('profile_temp_seed_review_btn')),
+        240,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('profile_scroll_view')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(
+        find.byKey(const Key('profile_scroll_view')),
+        const Offset(0, -160),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      expect(find.text('临时测试：生成 30 个待复习词（下版移除）'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('profile_temp_seed_review_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+
+      expect(
+        find.text('已生成 30 个到期复习词，可返回主页进入复习测试'),
+        findsOneWidget,
+      );
+
+      // Verify 20 (learning 1..3) + 5 (learning 5) + 5 (mastered 6) distribution.
+      final now = DateTime.now();
+      final expectedLearnedDate = SpacedRepetitionScheduler.formatCalendarDate(
+        SpacedRepetitionScheduler.nextMidnightAfterDays(now, -3),
+      );
+      final expectedNextReviewAt =
+          SpacedRepetitionScheduler.nextMidnightAfterDays(now, -1);
+
+      for (var i = 0; i < 30; i++) {
+        final progress = await repo.getWordProgress(500 + i);
+        expect(progress, isNotNull);
+        expect(progress!.learnedDate, expectedLearnedDate);
+        expect(progress.nextReviewAt, expectedNextReviewAt);
+        if (i < 20) {
+          expect(progress.status, WordLearningStatus.learning);
+          expect(progress.stage, inInclusiveRange(1, 3));
+        } else if (i < 25) {
+          expect(progress.status, WordLearningStatus.learning);
+          expect(progress.stage, 5);
+        } else {
+          expect(progress.status, WordLearningStatus.mastered);
+          expect(progress.stage, 6);
+        }
+      }
+
+      // Queue immediately includes all 30 seeded words.
+      final reviewQueue = await repo.fetchTodayReviewQueue(
+        DatabaseHelper.defaultBookId,
+        100,
+      );
+      expect(reviewQueue.totalDueCount, 30);
+      expect(reviewQueue.items.length, 30);
+
+      // Home review card refreshed to 30.
+      await tester.tap(find.byKey(const Key('nav_tab_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_review_card')),
+          matching: find.text('30'),
         ),
         findsOneWidget,
       );

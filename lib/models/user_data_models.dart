@@ -574,6 +574,7 @@ class UserPreferences {
     this.dailyReviewCap = defaultDailyReviewCap,
     this.bookSortMode = defaultBookSortMode,
     this.pronunciationAccent = defaultPronunciationAccent,
+    this.hapticEnabled = defaultHapticEnabled,
   });
 
   static const String defaultNickname = 'Hakimi 学习者';
@@ -582,12 +583,14 @@ class UserPreferences {
   static const BookSortMode defaultBookSortMode = BookSortMode.highToLow;
   static const PronunciationAccent defaultPronunciationAccent =
       PronunciationAccent.us;
+  static const bool defaultHapticEnabled = false;
 
   final String nickname;
   final int dailyNewGoal;
   final int dailyReviewCap;
   final BookSortMode bookSortMode;
   final PronunciationAccent pronunciationAccent;
+  final bool hapticEnabled;
 
   UserPreferences copyWith({
     String? nickname,
@@ -595,6 +598,7 @@ class UserPreferences {
     int? dailyReviewCap,
     BookSortMode? bookSortMode,
     PronunciationAccent? pronunciationAccent,
+    bool? hapticEnabled,
   }) {
     return UserPreferences(
       nickname: nickname ?? this.nickname,
@@ -602,6 +606,7 @@ class UserPreferences {
       dailyReviewCap: dailyReviewCap ?? this.dailyReviewCap,
       bookSortMode: bookSortMode ?? this.bookSortMode,
       pronunciationAccent: pronunciationAccent ?? this.pronunciationAccent,
+      hapticEnabled: hapticEnabled ?? this.hapticEnabled,
     );
   }
 }

@@ -11,7 +11,7 @@ import '../models/vocab_models.dart';
 enum ReviewRating {
   know('认识'),
   vague('模糊'),
-  forgot('忘记');
+  forgot('不认识');
 
   const ReviewRating(this.label);
 
@@ -336,37 +336,93 @@ class SpacedRepetitionScheduler {
 }
 
 // =============================================================================
-// 2. Strict 3-Stage New-Word Queue State Machine (LearnSessionEngine)
+// 2. 3-Stage New-Word Learning Queue Engine (LearnSessionEngine)
 // =============================================================================
 
-/// Strict three-stage progression for each newly learned word.
+/// Strict three-stage progression for each newly learned word (v0.4.1):
+/// - [stage1]: English word -> choose Chinese meaning (4 options; "看答案" = wrong)
+/// - [stage2]: English-only context sentence recall (fallback to English-only phrase)
+/// - [stage3]: Bare word final recognition judgment (no options, no context)
 enum LearnStage {
-  /// Stage 1: English word -> choose Chinese meaning (4 options).
-  enToCnChoice(1, '看词识义'),
+  /// Stage 1: EN -> CN 4-choice quiz (including "看答案" treated as wrong).
+  stage1(1, '看词选义'),
 
-  /// Stage 2: Chinese meaning -> choose English word (4 options).
-  cnToEnChoice(2, '反向巩固'),
+  /// Stage 2: English-only example sentence recall (falls back to English-only phrase).
+  stage2(2, '语境例句回忆'),
 
-  /// Stage 3: Tolerant scrambled-letter spelling.
-  spelling(3, '乱序拼写');
+  /// Stage 3: Bare word final judgment with no hints or options.
+  stage3(3, '裸词终极判断');
 
   const LearnStage(this.stepNumber, this.label);
 
   final int stepNumber;
   final String label;
 
+  // Compatibility aliases kept until Round 2 migrates UI screens.
+  static const LearnStage enToCnChoice = stage1;
+  static const LearnStage cnToEnChoice = stage2;
+  static const LearnStage spelling = stage3;
+
   LearnStage? get next => switch (this) {
-        LearnStage.enToCnChoice => LearnStage.cnToEnChoice,
-        LearnStage.cnToEnChoice => LearnStage.spelling,
-        LearnStage.spelling => null,
+        LearnStage.stage1 => LearnStage.stage2,
+        LearnStage.stage2 => LearnStage.stage3,
+        LearnStage.stage3 => null,
       };
+}
+
+/// Source kind of the English-only context prompt displayed in [LearnStage.stage2].
+enum LearnContextPromptKind {
+  sentence,
+  phrase,
+  none,
+}
+
+/// English-only context prompt for [LearnStage.stage2] (Chinese translation stripped).
+class LearnContextPrompt {
+  const LearnContextPrompt({
+    required this.kind,
+    required this.englishText,
+  });
+
+  final LearnContextPromptKind kind;
+  final String englishText;
+
+  bool get hasContext =>
+      kind != LearnContextPromptKind.none && englishText.isNotEmpty;
+
+  /// Resolves an English-only example sentence for [word], falling back to an
+  /// English-only collocation/phrase when no sentence is available.
+  static LearnContextPrompt resolve(WordEntry word) {
+    for (final sentence in word.sentences) {
+      final en = sentence.en.trim();
+      if (en.isNotEmpty) {
+        return LearnContextPrompt(
+          kind: LearnContextPromptKind.sentence,
+          englishText: en,
+        );
+      }
+    }
+    for (final phrase in word.phrases) {
+      final en = phrase.en.trim();
+      if (en.isNotEmpty) {
+        return LearnContextPrompt(
+          kind: LearnContextPromptKind.phrase,
+          englishText: en,
+        );
+      }
+    }
+    return const LearnContextPrompt(
+      kind: LearnContextPromptKind.none,
+      englishText: '',
+    );
+  }
 }
 
 /// Active item inside [LearnSessionEngine]'s interleaved learning queue.
 class LearnQueueItem {
   const LearnQueueItem({
     required this.word,
-    this.stage = LearnStage.enToCnChoice,
+    this.stage = LearnStage.stage1,
     this.mistakeCount = 0,
     this.lastAttemptFailed = false,
   });
@@ -390,6 +446,35 @@ class LearnQueueItem {
   }
 }
 
+/// Snapshot of the mandatory detail-view state inside [LearnSessionEngine].
+class LearnDetailState {
+  const LearnDetailState({
+    required this.word,
+    required this.stage,
+    required this.passed,
+    required this.wordCompleted,
+    required this.canUndoAsWrong,
+    this.undoneAsWrong = false,
+    this.nextStage,
+    this.reinsertedIndex,
+  });
+
+  final WordEntry word;
+  final LearnStage stage;
+  final bool passed;
+  final bool wordCompleted;
+
+  /// `true` when the last interaction was a positive pass that the user can
+  /// still revert via [LearnSessionEngine.undoLastPassAsWrong] ("记错了").
+  final bool canUndoAsWrong;
+
+  /// `true` after [LearnSessionEngine.undoLastPassAsWrong] has reverted this step.
+  final bool undoneAsWrong;
+
+  final LearnStage? nextStage;
+  final int? reinsertedIndex;
+}
+
 /// Outcome returned after each user interaction in [LearnSessionEngine].
 class LearnStepOutcome {
   const LearnStepOutcome({
@@ -399,6 +484,8 @@ class LearnStepOutcome {
     required this.wordCompleted,
     required this.slashedAsMastered,
     required this.shouldShowDetailCard,
+    this.canUndoAsWrong = false,
+    this.undoneAsWrong = false,
     this.spellingEvaluation,
     this.nextStage,
     this.reinsertedIndex,
@@ -408,34 +495,52 @@ class LearnStepOutcome {
   final LearnStage stage;
   final bool passed;
 
-  /// `true` when the word passed Stage 3 and finished today's new-word learning.
+  /// `true` when the word passed [LearnStage.stage3] and finished today's new-word learning.
   final bool wordCompleted;
 
   /// `true` when the word was skipped via "太简单 / 斩掉".
   final bool slashedAsMastered;
 
-  /// `true` when the user missed this step and the UI should show the minimal explanation card.
+  /// Always `true` for normal stage interactions (mandatory detail view);
+  /// `false` when immediately slashed via [LearnSessionEngine.skipCurrentAsMastered].
   final bool shouldShowDetailCard;
 
-  /// Populated when [stage] is [LearnStage.spelling].
+  /// `true` when this interaction was a positive pass eligible for "记错了" undo.
+  final bool canUndoAsWrong;
+
+  /// `true` when produced by [LearnSessionEngine.undoLastPassAsWrong].
+  final bool undoneAsWrong;
+
+  /// Kept for compatibility with Round-1 untouched screens.
   final SpellingEvaluation? spellingEvaluation;
 
-  /// Next stage if the word advanced and was re-inserted into the queue.
+  /// Next stage re-inserted into the queue (`null` if completed or slashed).
   final LearnStage? nextStage;
 
   /// Queue index where the item was re-inserted (`null` if completed or slashed).
   final int? reinsertedIndex;
 }
 
-/// Pure Dart queue state machine driving the strict 3-stage new-word flow:
-/// Stage 1 (EN->CN) -> Stage 2 (CN->EN) -> Stage 3 (tolerant spelling).
+/// Pure Dart queue state machine driving the v0.4.1 3-stage new-word flow:
+/// - `stage1` (EN->CN 4-choice / 看答案)
+/// - `stage2` (English-only sentence/phrase context recall: 认识 / 不认识)
+/// - `stage3` (Bare word final judgment: 认识 / 不认识)
+///
+/// Key invariants:
+/// - Every re-insertion skips strictly 6..7 words after the current head
+///   (or appends to the tail when fewer than 6 words remain).
+/// - Any wrong answer / "看答案" / "不认识" silently resets the word to
+///   [LearnStage.stage1] without any demotion alert text or popup state.
+/// - Every stage interaction enters [showingDetail] state; positive passes
+///   expose [canUndoAsWrong] and [undoLastPassAsWrong] ("记错了").
 class LearnSessionEngine {
   LearnSessionEngine({
     required List<WordEntry> words,
     this.onWordCompleted,
+    this.onWordCompletionReverted,
     this.onWordMastered,
-    this.minInterleaveGap = 2,
-    this.maxInterleaveGap = 4,
+    this.minInterleaveGap = 6,
+    this.maxInterleaveGap = 7,
     math.Random? random,
   })  : assert(minInterleaveGap >= 1),
         assert(maxInterleaveGap >= minInterleaveGap),
@@ -445,16 +550,20 @@ class LearnSessionEngine {
             .map((word) => LearnQueueItem(word: word))
             .toList(growable: true);
 
-  /// Callback invoked immediately when a word clears Stage 3.
+  /// Callback invoked when a word clears [LearnStage.stage3].
   final void Function(WordEntry word)? onWordCompleted;
+
+  /// Optional callback invoked when a [LearnStage.stage3] completion is
+  /// reverted via [undoLastPassAsWrong].
+  final void Function(WordEntry word)? onWordCompletionReverted;
 
   /// Callback invoked immediately when a word is skipped via one-tap mastery ("斩词").
   final void Function(WordEntry word)? onWordMastered;
 
-  /// Minimum number of intervening words before the same word's next stage appears.
+  /// Minimum number of intervening words before the same word reappears (default 6).
   final int minInterleaveGap;
 
-  /// Maximum number of intervening words before the same word's next stage appears.
+  /// Maximum number of intervening words before the same word reappears (default 7).
   final int maxInterleaveGap;
 
   final math.Random _random;
@@ -464,14 +573,32 @@ class LearnSessionEngine {
   final List<WordEntry> _masteredWords = <WordEntry>[];
   int _totalMistakeCount = 0;
 
+  LearnDetailState? _activeDetail;
+  LearnQueueItem? _lastSubmittedItem;
+
   int get totalInitialWords => _totalInitialWords;
 
   LearnQueueItem? get currentItem => _queue.isEmpty ? null : _queue.first;
 
-  bool get isFinished => _queue.isEmpty;
+  /// `true` while waiting for the user on the mandatory detail view.
+  bool get showingDetail => _activeDetail != null;
 
-  List<LearnQueueItem> get pendingQueue => List<LearnQueueItem>.unmodifiable(_queue);
+  /// Current detail-view snapshot when [showingDetail] is `true`.
+  LearnDetailState? get activeDetail => _activeDetail;
 
+  /// `true` when currently showing detail after a positive pass and the user
+  /// may tap "记错了" to revert via [undoLastPassAsWrong].
+  bool get canUndoAsWrong => _activeDetail?.canUndoAsWrong ?? false;
+
+  /// `true` only once all queued words have finished AND the final detail page
+  /// has been dismissed via [advanceFromDetail].
+  bool get isFinished => _queue.isEmpty && !showingDetail;
+
+  List<LearnQueueItem> get pendingQueue =>
+      List<LearnQueueItem>.unmodifiable(_queue);
+
+  /// Words that cleared [LearnStage.stage3] in this session (available for
+  /// post-session [OptionalSpellingEngine]).
   List<WordEntry> get completedWords =>
       List<WordEntry>.unmodifiable(_completedWords);
 
@@ -488,24 +615,74 @@ class LearnSessionEngine {
       ? 1.0
       : finishedWordCount / _totalInitialWords;
 
-  /// Submits a choice selection for Stage 1 or Stage 2.
+  /// Resolves the English-only context prompt for the current word's Stage 2 card.
+  LearnContextPrompt? get currentContextPrompt {
+    final item = currentItem;
+    if (item == null) return null;
+    return LearnContextPrompt.resolve(item.word);
+  }
+
+  int _insertWithGap(LearnQueueItem item) {
+    final span = maxInterleaveGap - minInterleaveGap + 1;
+    final desiredGap = minInterleaveGap + _random.nextInt(span);
+    final insertIndex = math.min(desiredGap, _queue.length);
+    _queue.insert(insertIndex, item);
+    return insertIndex;
+  }
+
+  void _ensureReadyForCardInput() {
+    if (showingDetail) {
+      throw StateError(
+        'LearnSessionEngine is currently showing detail; call advanceFromDetail() first.',
+      );
+    }
+    if (_queue.isEmpty) {
+      throw StateError('LearnSessionEngine has no remaining words.');
+    }
+  }
+
+  /// Submits a 4-choice selection for [LearnStage.stage1].
   LearnStepOutcome submitChoiceAnswer(QuizOption selected) {
+    _ensureReadyForCardInput();
+    if (_queue.first.stage != LearnStage.stage1) {
+      throw StateError(
+        'submitChoiceAnswer is only valid in LearnStage.stage1 (current: ${_queue.first.stage}).',
+      );
+    }
     return submitStageResult(passed: selected.isCorrect);
   }
 
-  /// Evaluates [userInput] with [SpellingEvaluator] for Stage 3 and updates queue state.
-  ///
-  /// When [acceptTolerantMatch] is `true` (default), both [SpellingResult.exactMatch]
-  /// and [SpellingResult.tolerantMatch] advance/complete Stage 3 while still returning
-  /// [LearnStepOutcome.spellingEvaluation] for gentle error highlighting.
+  /// Submits "看答案" in [LearnStage.stage1], treated as a wrong answer.
+  LearnStepOutcome submitRevealAnswer() {
+    _ensureReadyForCardInput();
+    if (_queue.first.stage != LearnStage.stage1) {
+      throw StateError(
+        'submitRevealAnswer is only valid in LearnStage.stage1 (current: ${_queue.first.stage}).',
+      );
+    }
+    return submitStageResult(passed: false);
+  }
+
+  /// Submits `认识` (`recognized: true`) or `不认识` (`recognized: false`)
+  /// for [LearnStage.stage2] or [LearnStage.stage3].
+  LearnStepOutcome submitRecallJudgment({required bool recognized}) {
+    _ensureReadyForCardInput();
+    final stage = _queue.first.stage;
+    if (stage != LearnStage.stage2 && stage != LearnStage.stage3) {
+      throw StateError(
+        'submitRecallJudgment is only valid in stage2 or stage3 (current: $stage).',
+      );
+    }
+    return submitStageResult(passed: recognized);
+  }
+
+  /// Compatibility helper kept for Round-1 untouched UI pages.
   LearnStepOutcome submitSpelling(
     String userInput, {
     bool acceptTolerantMatch = true,
   }) {
-    final item = currentItem;
-    if (item == null) {
-      throw StateError('LearnSessionEngine has no remaining words.');
-    }
+    _ensureReadyForCardInput();
+    final item = _queue.first;
     final evaluation = SpellingEvaluator.evaluate(
       targetWord: item.word.word,
       userInput: userInput,
@@ -519,24 +696,35 @@ class LearnSessionEngine {
     );
   }
 
-  /// Advances or re-queues the current word based on whether the stage [passed].
+  /// Advances or silently resets the current word based on whether [passed],
+  /// and enters [showingDetail] state.
   LearnStepOutcome submitStageResult({
     required bool passed,
     SpellingEvaluation? spellingEvaluation,
   }) {
-    if (_queue.isEmpty) {
-      throw StateError('LearnSessionEngine has no remaining words.');
-    }
+    _ensureReadyForCardInput();
 
     final current = _queue.removeAt(0);
+    _lastSubmittedItem = current;
 
     if (!passed) {
       _totalMistakeCount++;
+      // Silent reset to stage1 — no demotion prompt/banner state emitted.
       final requeued = current.copyWith(
+        stage: LearnStage.stage1,
         mistakeCount: current.mistakeCount + 1,
         lastAttemptFailed: true,
       );
-      _queue.add(requeued);
+      final insertIndex = _insertWithGap(requeued);
+      _activeDetail = LearnDetailState(
+        word: current.word,
+        stage: current.stage,
+        passed: false,
+        wordCompleted: false,
+        canUndoAsWrong: false,
+        nextStage: LearnStage.stage1,
+        reinsertedIndex: insertIndex,
+      );
       return LearnStepOutcome(
         word: current.word,
         stage: current.stage,
@@ -544,9 +732,10 @@ class LearnSessionEngine {
         wordCompleted: false,
         slashedAsMastered: false,
         shouldShowDetailCard: true,
+        canUndoAsWrong: false,
         spellingEvaluation: spellingEvaluation,
-        nextStage: current.stage,
-        reinsertedIndex: _queue.length - 1,
+        nextStage: LearnStage.stage1,
+        reinsertedIndex: insertIndex,
       );
     }
 
@@ -554,25 +743,39 @@ class LearnSessionEngine {
     if (nextStage == null) {
       _completedWords.add(current.word);
       onWordCompleted?.call(current.word);
+      _activeDetail = LearnDetailState(
+        word: current.word,
+        stage: current.stage,
+        passed: true,
+        wordCompleted: true,
+        canUndoAsWrong: true,
+      );
       return LearnStepOutcome(
         word: current.word,
         stage: current.stage,
         passed: true,
         wordCompleted: true,
         slashedAsMastered: false,
-        shouldShowDetailCard: false,
+        shouldShowDetailCard: true,
+        canUndoAsWrong: true,
         spellingEvaluation: spellingEvaluation,
       );
     }
 
-    final span = maxInterleaveGap - minInterleaveGap + 1;
-    final desiredGap = minInterleaveGap + _random.nextInt(span);
-    final insertIndex = math.min(desiredGap, _queue.length);
     final promoted = current.copyWith(
       stage: nextStage,
       lastAttemptFailed: false,
     );
-    _queue.insert(insertIndex, promoted);
+    final insertIndex = _insertWithGap(promoted);
+    _activeDetail = LearnDetailState(
+      word: current.word,
+      stage: current.stage,
+      passed: true,
+      wordCompleted: false,
+      canUndoAsWrong: true,
+      nextStage: nextStage,
+      reinsertedIndex: insertIndex,
+    );
 
     return LearnStepOutcome(
       word: current.word,
@@ -580,19 +783,90 @@ class LearnSessionEngine {
       passed: true,
       wordCompleted: false,
       slashedAsMastered: false,
-      shouldShowDetailCard: false,
+      shouldShowDetailCard: true,
+      canUndoAsWrong: true,
       spellingEvaluation: spellingEvaluation,
       nextStage: nextStage,
       reinsertedIndex: insertIndex,
     );
   }
 
+  /// Anti-slip undo ("记错了") available while [showingDetail] and
+  /// [canUndoAsWrong] are both `true`.
+  ///
+  /// Immediately reverts the previous positive pass (including withdrawing
+  /// completion count if it was a [LearnStage.stage3] completion), silently
+  /// resets the word to [LearnStage.stage1], and re-inserts it 6..7 words later.
+  LearnStepOutcome undoLastPassAsWrong() {
+    final detail = _activeDetail;
+    final original = _lastSubmittedItem;
+    if (detail == null || original == null || !detail.canUndoAsWrong) {
+      throw StateError(
+        'Cannot undo last pass: no undoable positive pass is active in detail state.',
+      );
+    }
+
+    if (detail.wordCompleted) {
+      final completedIdx = _completedWords.lastIndexWhere(
+        (w) => w.id == original.word.id,
+      );
+      if (completedIdx >= 0) {
+        _completedWords.removeAt(completedIdx);
+      }
+      onWordCompletionReverted?.call(original.word);
+    } else {
+      final queuedIdx = _queue.indexWhere((item) => item.word.id == original.word.id);
+      if (queuedIdx >= 0) {
+        _queue.removeAt(queuedIdx);
+      }
+    }
+
+    _totalMistakeCount++;
+    final resetItem = original.copyWith(
+      stage: LearnStage.stage1,
+      mistakeCount: original.mistakeCount + 1,
+      lastAttemptFailed: true,
+    );
+    final insertIndex = _insertWithGap(resetItem);
+
+    _activeDetail = LearnDetailState(
+      word: original.word,
+      stage: original.stage,
+      passed: false,
+      wordCompleted: false,
+      canUndoAsWrong: false,
+      undoneAsWrong: true,
+      nextStage: LearnStage.stage1,
+      reinsertedIndex: insertIndex,
+    );
+
+    return LearnStepOutcome(
+      word: original.word,
+      stage: original.stage,
+      passed: false,
+      wordCompleted: false,
+      slashedAsMastered: false,
+      shouldShowDetailCard: true,
+      canUndoAsWrong: false,
+      undoneAsWrong: true,
+      nextStage: LearnStage.stage1,
+      reinsertedIndex: insertIndex,
+    );
+  }
+
+  /// Dismisses the mandatory detail view ("下一词") and exposes the next card.
+  /// Returns `true` if a detail view was active and dismissed.
+  bool advanceFromDetail() {
+    if (!showingDetail) return false;
+    _activeDetail = null;
+    _lastSubmittedItem = null;
+    return true;
+  }
+
   /// Immediately removes the current word from the learning queue and invokes
   /// [onWordMastered] ("一键跳过 / 太简单 / 斩掉").
   LearnStepOutcome skipCurrentAsMastered() {
-    if (_queue.isEmpty) {
-      throw StateError('LearnSessionEngine has no remaining words.');
-    }
+    _ensureReadyForCardInput();
     final current = _queue.removeAt(0);
     _masteredWords.add(current.word);
     onWordMastered?.call(current.word);
@@ -603,12 +877,13 @@ class LearnSessionEngine {
       wordCompleted: false,
       slashedAsMastered: true,
       shouldShowDetailCard: false,
+      canUndoAsWrong: false,
     );
   }
 }
 
 // =============================================================================
-// 2B. Review Queue & In-Session Spelling Reinforcement Engine
+// 2B. Review Queue & 3-Stage Rescue Branch Engine (ReviewSessionEngine)
 // =============================================================================
 
 /// Paired dictionary entry + user progress item for a review session.
@@ -622,12 +897,31 @@ class ReviewQueueItem {
   final WordProgress progress;
 }
 
-/// Phase of a card inside an active [ReviewSessionEngine] session.
-enum ReviewCardPhase {
-  /// Standard recall card where user rates `know` / `vague` / `forgot`.
-  recall,
+/// Stage of a card inside an active [ReviewSessionEngine] session (v0.4.1).
+enum ReviewCardStage {
+  /// 图一 · 初始看英想中 (`认识` / `模糊` / `不认识`).
+  initialRecognize(0, '初见回忆'),
 
-  /// In-session spelling reinforcement inserted after a `vague` or `forgot` rating.
+  /// 支线图一 · 重学看英想中 (`认识` / `模糊` / `不认识`).
+  rescueStage1(1, '重学回忆'),
+
+  /// 支线图二 · 看英选义四选一（含「看答案」）.
+  rescueStage2(2, '看词选义'),
+
+  /// 支线图三 · 看中想英终极检验 (`认识` / `模糊` / `不认识`).
+  rescueStage3(3, '看中想英');
+
+  const ReviewCardStage(this.stepIndex, this.label);
+
+  final int stepIndex;
+  final String label;
+
+  bool get isRescue => this != ReviewCardStage.initialRecognize;
+}
+
+/// Compatibility enum kept until Round 2 migrates `ReviewScreen` to [ReviewCardStage].
+enum ReviewCardPhase {
+  recall,
   spellingReinforcement,
 }
 
@@ -636,44 +930,126 @@ class ReviewSessionItem {
   const ReviewSessionItem({
     required this.word,
     required this.progress,
-    this.phase = ReviewCardPhase.recall,
+    this.stage = ReviewCardStage.initialRecognize,
     this.triggerRating,
+    this.attemptCount = 0,
   });
 
   final WordEntry word;
   final WordProgress progress;
-  final ReviewCardPhase phase;
+  final ReviewCardStage stage;
+
+  /// Initial rating (`forgot` or `vague`) that routed this word into a rescue branch.
   final ReviewRating? triggerRating;
+
+  /// Number of rescue re-insertions this word has gone through in the current session.
+  final int attemptCount;
+
+  /// Compatibility getter for Round-1 untouched UI pages.
+  ReviewCardPhase get phase => ReviewCardPhase.recall;
+
+  ReviewSessionItem copyWith({
+    WordProgress? progress,
+    ReviewCardStage? stage,
+    ReviewRating? triggerRating,
+    int? attemptCount,
+  }) {
+    return ReviewSessionItem(
+      word: word,
+      progress: progress ?? this.progress,
+      stage: stage ?? this.stage,
+      triggerRating: triggerRating ?? this.triggerRating,
+      attemptCount: attemptCount ?? this.attemptCount,
+    );
+  }
+}
+
+/// Snapshot of the mandatory detail-view state inside [ReviewSessionEngine].
+class ReviewDetailState {
+  const ReviewDetailState({
+    required this.word,
+    required this.stage,
+    required this.passedStage,
+    required this.completedInSession,
+    this.nextStage,
+    this.rating,
+    this.scheduleOutcome,
+    this.reinsertedIndex,
+  });
+
+  final WordEntry word;
+  final ReviewCardStage stage;
+  final bool passedStage;
+  final bool completedInSession;
+  final ReviewCardStage? nextStage;
+  final ReviewRating? rating;
+  final ReviewScheduleOutcome? scheduleOutcome;
+  final int? reinsertedIndex;
 }
 
 /// Outcome returned when advancing a card inside [ReviewSessionEngine].
 class ReviewStepOutcome {
   const ReviewStepOutcome({
     required this.word,
-    required this.phase,
+    required this.stage,
     required this.completedInSession,
+    this.passedStage = false,
+    this.shouldShowDetailCard = true,
+    this.nextStage,
+    this.rating,
     this.scheduleOutcome,
-    this.spellingEvaluation,
-    this.spellingScheduled = false,
+    this.reinsertedIndex,
   });
 
   final WordEntry word;
-  final ReviewCardPhase phase;
+  final ReviewCardStage stage;
   final bool completedInSession;
+  final bool passedStage;
+  final bool shouldShowDetailCard;
+  final ReviewCardStage? nextStage;
+  final ReviewRating? rating;
+
+  /// Non-null ONLY on [ReviewCardStage.initialRecognize]; rescue stages preserve
+  /// the initial SRS schedule without re-triggering persistence.
   final ReviewScheduleOutcome? scheduleOutcome;
-  final SpellingEvaluation? spellingEvaluation;
-  final bool spellingScheduled;
+
+  /// Queue index where the item was re-inserted (`null` if completed or slashed).
+  final int? reinsertedIndex;
+
+  /// Compatibility getter for Round-1 untouched UI pages.
+  ReviewCardPhase get phase => ReviewCardPhase.recall;
 }
 
-/// Pure Dart review session state machine that handles recall ratings (`know` /
-/// `vague` / `forgot`) and automatically inserts in-session spelling
-/// reinforcement cards whenever a word is rated `vague` or `forgot`.
+/// Pure Dart review session state machine (v0.4.1):
+/// - [ReviewCardStage.initialRecognize] (图一):
+///   - `know`: completes review immediately + triggers SRS `know` callback.
+///   - `forgot`: triggers SRS `forgot` callback + Rescue Branch A -> `rescueStage1` (gap 9..10).
+///   - `vague`: triggers SRS `vague` callback + Rescue Branch B (skips 图一) -> `rescueStage2` (gap 9..10).
+/// - [ReviewCardStage.rescueStage1] (支线图一):
+///   - `know` / `vague` -> `rescueStage2` (gap 9..10).
+///   - `forgot` -> stays at `rescueStage1` (no demotion, gap 9..10).
+/// - [ReviewCardStage.rescueStage2] (支线图二 · 四选一):
+///   - correct -> `rescueStage3` (extended gap 11..12).
+///   - wrong / 看答案 -> stays at `rescueStage2` (no demotion, gap 9..10).
+/// - [ReviewCardStage.rescueStage3] (支线图三 · 看中想英):
+///   - `know` -> completes review (no duplicate SRS callback).
+///   - `vague` / `forgot` -> stays at `rescueStage3` (no demotion, gap 11..12).
+/// - Every interaction enters [showingDetail] and waits for [advanceFromDetail].
 class ReviewSessionEngine {
   ReviewSessionEngine({
     required List<ReviewQueueItem> items,
     this.onReviewRated,
-    this.reinforcementGap = 2,
-  })  : _totalInitialWords = items.length,
+    this.minRescueGap = 9,
+    this.maxRescueGap = 10,
+    this.minStage3Gap = 11,
+    this.maxStage3Gap = 12,
+    math.Random? random,
+  })  : assert(minRescueGap >= 1),
+        assert(maxRescueGap >= minRescueGap),
+        assert(minStage3Gap >= 1),
+        assert(maxStage3Gap >= minStage3Gap),
+        _random = random ?? math.Random(),
+        _totalInitialWords = items.length,
         _queue = items
             .map(
               (item) => ReviewSessionItem(
@@ -685,19 +1061,39 @@ class ReviewSessionEngine {
 
   final void Function(WordEntry word, ReviewScheduleOutcome outcome)?
       onReviewRated;
-  final int reinforcementGap;
 
+  /// Interleave gap for initial->rescue, rescueStage1, and rescueStage2 miss (default 9..10).
+  final int minRescueGap;
+  final int maxRescueGap;
+
+  /// Extended interleave gap for advancing into or retrying rescueStage3 (default 11..12).
+  final int minStage3Gap;
+  final int maxStage3Gap;
+
+  final math.Random _random;
   final int _totalInitialWords;
   final List<ReviewSessionItem> _queue;
   final Set<int> _ratedWordIds = <int>{};
   final Set<int> _completedWordIds = <int>{};
   final Set<int> _slashedWordIds = <int>{};
+  final List<WordEntry> _completedWords = <WordEntry>[];
+  final List<WordEntry> _slashedWords = <WordEntry>[];
+
+  ReviewDetailState? _activeDetail;
 
   int get totalInitialWords => _totalInitialWords;
 
   ReviewSessionItem? get currentItem => _queue.isEmpty ? null : _queue.first;
 
-  bool get isFinished => _queue.isEmpty;
+  /// `true` while waiting on the mandatory detail page before advancing.
+  bool get showingDetail => _activeDetail != null;
+
+  /// Active detail-view snapshot when [showingDetail] is `true`.
+  ReviewDetailState? get activeDetail => _activeDetail;
+
+  /// `true` once all queued review cards have completed AND the last detail
+  /// view has been dismissed via [advanceFromDetail].
+  bool get isFinished => _queue.isEmpty && !showingDetail;
 
   int get ratedCount => _ratedWordIds.length;
 
@@ -710,117 +1106,513 @@ class ReviewSessionEngine {
   List<ReviewSessionItem> get pendingQueue =>
       List<ReviewSessionItem>.unmodifiable(_queue);
 
-  /// Submits a recall rating (`know` / `vague` / `forgot`) for the current recall card.
+  /// Words that completed review in this session (available for post-session
+  /// [OptionalSpellingEngine]).
+  List<WordEntry> get completedWords =>
+      List<WordEntry>.unmodifiable(_completedWords);
+
+  List<WordEntry> get slashedWords =>
+      List<WordEntry>.unmodifiable(_slashedWords);
+
+  int _insertWithGap(
+    ReviewSessionItem item, {
+    required int minGap,
+    required int maxGap,
+  }) {
+    final span = maxGap - minGap + 1;
+    final desiredGap = minGap + _random.nextInt(span);
+    final insertIndex = math.min(desiredGap, _queue.length);
+    _queue.insert(insertIndex, item);
+    return insertIndex;
+  }
+
+  void _ensureReadyForCardInput() {
+    if (showingDetail) {
+      throw StateError(
+        'ReviewSessionEngine is currently showing detail; call advanceFromDetail() first.',
+      );
+    }
+    if (_queue.isEmpty) {
+      throw StateError('ReviewSessionEngine has no remaining items.');
+    }
+  }
+
+  void _recordCompletedWord(WordEntry word) {
+    if (_completedWordIds.add(word.id)) {
+      _completedWords.add(word);
+    }
+  }
+
+  /// Submits a 3-choice recall rating (`认识` / `模糊` / `不认识`) for
+  /// [ReviewCardStage.initialRecognize], [ReviewCardStage.rescueStage1], or
+  /// [ReviewCardStage.rescueStage3].
   ReviewStepOutcome submitRecallRating(
     ReviewRating rating, {
     DateTime? now,
   }) {
-    if (_queue.isEmpty) {
-      throw StateError('ReviewSessionEngine has no remaining items.');
-    }
-    final current = _queue.removeAt(0);
-    if (current.phase != ReviewCardPhase.recall) {
+    _ensureReadyForCardInput();
+    final current = _queue.first;
+    if (current.stage == ReviewCardStage.rescueStage2) {
       throw StateError(
-        'Current card is in spellingReinforcement phase; call submitReinforcementSpelling instead.',
+        'Current card is in rescueStage2 (4-choice quiz); call submitRescueChoiceAnswer or submitRescueRevealAnswer instead.',
       );
     }
 
-    final outcome = SpacedRepetitionScheduler.scheduleReview(
-      current: current.progress,
-      rating: rating,
-      now: now,
-    );
-    _ratedWordIds.add(current.word.id);
-    onReviewRated?.call(current.word, outcome);
+    _queue.removeAt(0);
 
-    if (outcome.needsSpellingReinforcement) {
-      final insertIndex = math.min(reinforcementGap, _queue.length);
-      _queue.insert(
-        insertIndex,
-        ReviewSessionItem(
-          word: current.word,
-          progress: outcome.progress,
-          phase: ReviewCardPhase.spellingReinforcement,
+    switch (current.stage) {
+      case ReviewCardStage.initialRecognize:
+        final scheduleOutcome = SpacedRepetitionScheduler.scheduleReview(
+          current: current.progress,
+          rating: rating,
+          now: now,
+        );
+        _ratedWordIds.add(current.word.id);
+        onReviewRated?.call(current.word, scheduleOutcome);
+
+        if (rating == ReviewRating.know) {
+          _recordCompletedWord(current.word);
+          _activeDetail = ReviewDetailState(
+            word: current.word,
+            stage: ReviewCardStage.initialRecognize,
+            passedStage: true,
+            completedInSession: true,
+            rating: rating,
+            scheduleOutcome: scheduleOutcome,
+          );
+          return ReviewStepOutcome(
+            word: current.word,
+            stage: ReviewCardStage.initialRecognize,
+            completedInSession: true,
+            passedStage: true,
+            shouldShowDetailCard: true,
+            rating: rating,
+            scheduleOutcome: scheduleOutcome,
+          );
+        }
+
+        // Branch A (forgot) -> rescueStage1; Branch B (vague) -> rescueStage2.
+        final targetStage = rating == ReviewRating.forgot
+            ? ReviewCardStage.rescueStage1
+            : ReviewCardStage.rescueStage2;
+        final requeued = current.copyWith(
+          progress: scheduleOutcome.progress,
+          stage: targetStage,
           triggerRating: rating,
-        ),
-      );
-      return ReviewStepOutcome(
-        word: current.word,
-        phase: ReviewCardPhase.recall,
-        completedInSession: false,
-        scheduleOutcome: outcome,
-        spellingScheduled: true,
+          attemptCount: current.attemptCount + 1,
+        );
+        final insertIndex = _insertWithGap(
+          requeued,
+          minGap: minRescueGap,
+          maxGap: maxRescueGap,
+        );
+        _activeDetail = ReviewDetailState(
+          word: current.word,
+          stage: ReviewCardStage.initialRecognize,
+          passedStage: false,
+          completedInSession: false,
+          nextStage: targetStage,
+          rating: rating,
+          scheduleOutcome: scheduleOutcome,
+          reinsertedIndex: insertIndex,
+        );
+        return ReviewStepOutcome(
+          word: current.word,
+          stage: ReviewCardStage.initialRecognize,
+          completedInSession: false,
+          passedStage: false,
+          shouldShowDetailCard: true,
+          nextStage: targetStage,
+          rating: rating,
+          scheduleOutcome: scheduleOutcome,
+          reinsertedIndex: insertIndex,
+        );
+
+      case ReviewCardStage.rescueStage1:
+        // know / vague -> advance to rescueStage2 (gap 9..10);
+        // forgot -> stay in rescueStage1 (no demotion, gap 9..10).
+        final passed = rating != ReviewRating.forgot;
+        final nextStage = passed
+            ? ReviewCardStage.rescueStage2
+            : ReviewCardStage.rescueStage1;
+        final requeued = current.copyWith(
+          stage: nextStage,
+          attemptCount: current.attemptCount + 1,
+        );
+        final insertIndex = _insertWithGap(
+          requeued,
+          minGap: minRescueGap,
+          maxGap: maxRescueGap,
+        );
+        _activeDetail = ReviewDetailState(
+          word: current.word,
+          stage: ReviewCardStage.rescueStage1,
+          passedStage: passed,
+          completedInSession: false,
+          nextStage: nextStage,
+          rating: rating,
+          reinsertedIndex: insertIndex,
+        );
+        return ReviewStepOutcome(
+          word: current.word,
+          stage: ReviewCardStage.rescueStage1,
+          completedInSession: false,
+          passedStage: passed,
+          shouldShowDetailCard: true,
+          nextStage: nextStage,
+          rating: rating,
+          reinsertedIndex: insertIndex,
+        );
+
+      case ReviewCardStage.rescueStage3:
+        // know -> completes review without re-triggering SRS callback;
+        // vague / forgot -> stay in rescueStage3 (no demotion, gap 11..12).
+        if (rating == ReviewRating.know) {
+          _recordCompletedWord(current.word);
+          _activeDetail = ReviewDetailState(
+            word: current.word,
+            stage: ReviewCardStage.rescueStage3,
+            passedStage: true,
+            completedInSession: true,
+            rating: rating,
+          );
+          return ReviewStepOutcome(
+            word: current.word,
+            stage: ReviewCardStage.rescueStage3,
+            completedInSession: true,
+            passedStage: true,
+            shouldShowDetailCard: true,
+            rating: rating,
+          );
+        }
+
+        final requeued = current.copyWith(
+          stage: ReviewCardStage.rescueStage3,
+          attemptCount: current.attemptCount + 1,
+        );
+        final insertIndex = _insertWithGap(
+          requeued,
+          minGap: minStage3Gap,
+          maxGap: maxStage3Gap,
+        );
+        _activeDetail = ReviewDetailState(
+          word: current.word,
+          stage: ReviewCardStage.rescueStage3,
+          passedStage: false,
+          completedInSession: false,
+          nextStage: ReviewCardStage.rescueStage3,
+          rating: rating,
+          reinsertedIndex: insertIndex,
+        );
+        return ReviewStepOutcome(
+          word: current.word,
+          stage: ReviewCardStage.rescueStage3,
+          completedInSession: false,
+          passedStage: false,
+          shouldShowDetailCard: true,
+          nextStage: ReviewCardStage.rescueStage3,
+          rating: rating,
+          reinsertedIndex: insertIndex,
+        );
+
+      case ReviewCardStage.rescueStage2:
+        throw StateError('Unreachable: rescueStage2 guarded above.');
+    }
+  }
+
+  /// Submits a 4-choice option selection for [ReviewCardStage.rescueStage2].
+  ReviewStepOutcome submitRescueChoiceAnswer(QuizOption selected) {
+    return submitRescueChoice(isCorrect: selected.isCorrect);
+  }
+
+  /// Submits "看答案" for [ReviewCardStage.rescueStage2], treated as wrong
+  /// (stays in `rescueStage2`, re-inserted at gap 9..10).
+  ReviewStepOutcome submitRescueRevealAnswer() {
+    return submitRescueChoice(isCorrect: false);
+  }
+
+  /// Evaluates a [ReviewCardStage.rescueStage2] 4-choice quiz result:
+  /// - `isCorrect: true` -> promotes to [ReviewCardStage.rescueStage3] with
+  ///   extended gap 11..12.
+  /// - `isCorrect: false` -> stays at [ReviewCardStage.rescueStage2] (no
+  ///   demotion) with gap 9..10.
+  ReviewStepOutcome submitRescueChoice({required bool isCorrect}) {
+    _ensureReadyForCardInput();
+    if (_queue.first.stage != ReviewCardStage.rescueStage2) {
+      throw StateError(
+        'submitRescueChoice is only valid in ReviewCardStage.rescueStage2 (current: ${_queue.first.stage}).',
       );
     }
 
-    _completedWordIds.add(current.word.id);
+    final current = _queue.removeAt(0);
+    final nextStage = isCorrect
+        ? ReviewCardStage.rescueStage3
+        : ReviewCardStage.rescueStage2;
+    final requeued = current.copyWith(
+      stage: nextStage,
+      attemptCount: current.attemptCount + 1,
+    );
+    final insertIndex = _insertWithGap(
+      requeued,
+      minGap: isCorrect ? minStage3Gap : minRescueGap,
+      maxGap: isCorrect ? maxStage3Gap : maxRescueGap,
+    );
+
+    _activeDetail = ReviewDetailState(
+      word: current.word,
+      stage: ReviewCardStage.rescueStage2,
+      passedStage: isCorrect,
+      completedInSession: false,
+      nextStage: nextStage,
+      reinsertedIndex: insertIndex,
+    );
+
     return ReviewStepOutcome(
       word: current.word,
-      phase: ReviewCardPhase.recall,
-      completedInSession: true,
-      scheduleOutcome: outcome,
-      spellingScheduled: false,
+      stage: ReviewCardStage.rescueStage2,
+      completedInSession: false,
+      passedStage: isCorrect,
+      shouldShowDetailCard: true,
+      nextStage: nextStage,
+      reinsertedIndex: insertIndex,
     );
   }
 
-  /// Submits spelling input for an in-session [ReviewCardPhase.spellingReinforcement] card.
+  /// Dismisses the mandatory detail view ("下一词") and advances to the next card.
+  /// Returns `true` if a detail view was active and dismissed.
+  bool advanceFromDetail() {
+    if (!showingDetail) return false;
+    _activeDetail = null;
+    return true;
+  }
+
+  /// Compatibility stub kept until Round 2 migrates `ReviewScreen`.
   ReviewStepOutcome submitReinforcementSpelling(
     String userInput, {
     bool acceptTolerantMatch = true,
   }) {
-    if (_queue.isEmpty) {
-      throw StateError('ReviewSessionEngine has no remaining items.');
-    }
-    final current = _queue.removeAt(0);
-    if (current.phase != ReviewCardPhase.spellingReinforcement) {
-      throw StateError(
-        'Current card is in recall phase; call submitRecallRating instead.',
-      );
-    }
-
-    final evaluation = SpellingEvaluator.evaluate(
-      targetWord: current.word.word,
-      userInput: userInput,
-    );
-    final passed = evaluation.result == SpellingResult.exactMatch ||
-        (acceptTolerantMatch &&
-            evaluation.result == SpellingResult.tolerantMatch);
-
-    if (!passed) {
-      _queue.add(current);
-      return ReviewStepOutcome(
-        word: current.word,
-        phase: ReviewCardPhase.spellingReinforcement,
-        completedInSession: false,
-        spellingEvaluation: evaluation,
-      );
-    }
-
-    _completedWordIds.add(current.word.id);
-    return ReviewStepOutcome(
-      word: current.word,
-      phase: ReviewCardPhase.spellingReinforcement,
-      completedInSession: true,
-      spellingEvaluation: evaluation,
+    throw StateError(
+      'In-session spelling reinforcement was replaced by OptionalSpellingEngine in v0.4.1.',
     );
   }
 
   /// Immediately marks the current review card's word as mastered ("一键斩词")
   /// and removes all remaining cards for that word from the session queue.
   ReviewStepOutcome skipCurrentAsMastered() {
-    if (_queue.isEmpty) {
-      throw StateError('ReviewSessionEngine has no remaining items.');
-    }
+    _ensureReadyForCardInput();
     final current = _queue.removeAt(0);
     _queue.removeWhere((item) => item.word.id == current.word.id);
     _ratedWordIds.add(current.word.id);
     _completedWordIds.add(current.word.id);
-    _slashedWordIds.add(current.word.id);
+    if (_slashedWordIds.add(current.word.id)) {
+      _slashedWords.add(current.word);
+    }
     return ReviewStepOutcome(
       word: current.word,
-      phase: current.phase,
+      stage: current.stage,
       completedInSession: true,
+      passedStage: true,
+      shouldShowDetailCard: false,
     );
+  }
+}
+
+// =============================================================================
+// 2C. Post-Session Optional Spelling Engine (OptionalSpellingEngine)
+// =============================================================================
+
+/// Active item inside [OptionalSpellingEngine].
+class OptionalSpellingItem {
+  const OptionalSpellingItem({
+    required this.word,
+    required this.puzzle,
+    this.mistakeCount = 0,
+    this.lastAttemptFailed = false,
+  });
+
+  final WordEntry word;
+  final SpellingPuzzle puzzle;
+  final int mistakeCount;
+  final bool lastAttemptFailed;
+
+  /// Character slots where ASCII letters are editable and hyphens/spaces are fixed.
+  List<SpellingSlot> get slots => puzzle.slots;
+
+  /// Count of editable letter slots (excludes fixed hyphens/spaces/punctuation).
+  int get editableLetterCount => puzzle.editableLetterCount;
+
+  OptionalSpellingItem copyWith({
+    SpellingPuzzle? puzzle,
+    int? mistakeCount,
+    bool? lastAttemptFailed,
+  }) {
+    return OptionalSpellingItem(
+      word: word,
+      puzzle: puzzle ?? this.puzzle,
+      mistakeCount: mistakeCount ?? this.mistakeCount,
+      lastAttemptFailed: lastAttemptFailed ?? this.lastAttemptFailed,
+    );
+  }
+}
+
+/// Outcome returned after submitting a spelling attempt in [OptionalSpellingEngine].
+class OptionalSpellingStepOutcome {
+  const OptionalSpellingStepOutcome({
+    required this.word,
+    required this.evaluation,
+    required this.passed,
+    required this.mistakeCount,
+    required this.sessionFinished,
+    this.reinsertedIndex,
+  });
+
+  final WordEntry word;
+  final SpellingEvaluation evaluation;
+  final bool passed;
+  final int mistakeCount;
+  final bool sessionFinished;
+
+  /// Queue index where a misspelled word was re-inserted (`null` when passed).
+  final int? reinsertedIndex;
+
+  bool get exactMatch => evaluation.isExact;
+
+  bool get tolerantMatch => evaluation.isTolerant;
+}
+
+/// Optional post-session spelling engine shared by completed Learn and Review
+/// batches.
+///
+/// - Builds letter-length slots via [SpellingEvaluator.buildPuzzle] (only ASCII
+///   letters are editable slots; hyphens/spaces stay fixed in place).
+/// - Evaluates input via [SpellingEvaluator.evaluate] (`exactMatch` /
+///   1-edit `tolerantMatch` / `mismatch`).
+/// - Re-inserts mismatched words 6..7 slots later (or at the tail when fewer
+///   than 6 words remain) until every word is spelled through.
+class OptionalSpellingEngine {
+  OptionalSpellingEngine({
+    required List<WordEntry> words,
+    this.minRequeueGap = 6,
+    this.maxRequeueGap = 7,
+    this.acceptTolerantMatch = true,
+    math.Random? random,
+  })  : assert(minRequeueGap >= 1),
+        assert(maxRequeueGap >= minRequeueGap),
+        _random = random ?? math.Random(),
+        _queue = <OptionalSpellingItem>[] {
+    final seenIds = <int>{};
+    for (final word in words) {
+      if (seenIds.add(word.id)) {
+        _queue.add(
+          OptionalSpellingItem(
+            word: word,
+            puzzle: SpellingEvaluator.buildPuzzle(word.word, random: _random),
+          ),
+        );
+      }
+    }
+    _totalInitialWords = _queue.length;
+  }
+
+  final int minRequeueGap;
+  final int maxRequeueGap;
+  final bool acceptTolerantMatch;
+
+  final math.Random _random;
+  late final int _totalInitialWords;
+  final List<OptionalSpellingItem> _queue;
+  final List<WordEntry> _passedWords = <WordEntry>[];
+  int _totalMistakeCount = 0;
+  int _exactMatchCount = 0;
+  int _tolerantMatchCount = 0;
+
+  int get totalInitialWords => _totalInitialWords;
+
+  OptionalSpellingItem? get currentItem => _queue.isEmpty ? null : _queue.first;
+
+  SpellingPuzzle? get currentPuzzle => currentItem?.puzzle;
+
+  bool get isFinished => _queue.isEmpty;
+
+  List<OptionalSpellingItem> get pendingQueue =>
+      List<OptionalSpellingItem>.unmodifiable(_queue);
+
+  List<WordEntry> get passedWords => List<WordEntry>.unmodifiable(_passedWords);
+
+  int get passedWordCount => _passedWords.length;
+
+  int get remainingWordCount => _queue.length;
+
+  int get totalMistakeCount => _totalMistakeCount;
+
+  int get exactMatchCount => _exactMatchCount;
+
+  int get tolerantMatchCount => _tolerantMatchCount;
+
+  double get progressRatio =>
+      _totalInitialWords == 0 ? 1.0 : passedWordCount / _totalInitialWords;
+
+  /// Evaluates [userInput] against the current word using [SpellingEvaluator].
+  /// Misspelled words are re-inserted 6..7 words later until all words pass.
+  OptionalSpellingStepOutcome submitSpelling(
+    String userInput, {
+    bool? acceptTolerantMatch,
+  }) {
+    if (_queue.isEmpty) {
+      throw StateError('OptionalSpellingEngine has no remaining words.');
+    }
+
+    final current = _queue.removeAt(0);
+    final evaluation = SpellingEvaluator.evaluate(
+      targetWord: current.word.word,
+      userInput: userInput,
+    );
+    final allowTolerant = acceptTolerantMatch ?? this.acceptTolerantMatch;
+    final passed = evaluation.isExact || (allowTolerant && evaluation.isTolerant);
+
+    if (passed) {
+      _passedWords.add(current.word);
+      if (evaluation.isExact) {
+        _exactMatchCount++;
+      } else if (evaluation.isTolerant) {
+        _tolerantMatchCount++;
+      }
+      return OptionalSpellingStepOutcome(
+        word: current.word,
+        evaluation: evaluation,
+        passed: true,
+        mistakeCount: current.mistakeCount,
+        sessionFinished: _queue.isEmpty,
+      );
+    }
+
+    _totalMistakeCount++;
+    final nextMistakeCount = current.mistakeCount + 1;
+    final span = maxRequeueGap - minRequeueGap + 1;
+    final desiredGap = minRequeueGap + _random.nextInt(span);
+    final insertIndex = math.min(desiredGap, _queue.length);
+    _queue.insert(
+      insertIndex,
+      current.copyWith(
+        puzzle: SpellingEvaluator.buildPuzzle(current.word.word, random: _random),
+        mistakeCount: nextMistakeCount,
+        lastAttemptFailed: true,
+      ),
+    );
+
+    return OptionalSpellingStepOutcome(
+      word: current.word,
+      evaluation: evaluation,
+      passed: false,
+      mistakeCount: nextMistakeCount,
+      sessionFinished: false,
+      reinsertedIndex: insertIndex,
+    );
+  }
+
+  /// Treats "看答案 / 不会拼" as a mismatch and re-inserts the word 6..7 slots later.
+  OptionalSpellingStepOutcome submitRevealAnswer() {
+    return submitSpelling('');
   }
 }
 

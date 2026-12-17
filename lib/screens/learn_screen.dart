@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
@@ -10,21 +9,25 @@ import '../services/study_engine.dart';
 import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
-import '../widgets/scrambled_spelling_view.dart';
+import '../utils/app_haptics.dart';
 import '../widgets/session_summary_view.dart';
+import '../widgets/study_session_components.dart';
 import '../widgets/word_detail_content.dart';
 import 'review_screen.dart';
+import 'spelling_practice_screen.dart';
 import 'word_detail_screen.dart';
 
-/// Distraction-free 3-stage new-word learning screen powered by
+/// Distraction-free v0.4.1 3-stage new-word learning screen powered by
 /// [LearnSessionEngine]:
-/// - Stage 1: EN word + single preferred phonetic -> 4 flat CN options
-/// - Stage 2: Core CN meaning -> 4 flat EN options
-/// - Stage 3: Tolerant scrambled-letter spelling ([ScrambledSpellingView])
+/// - Stage 1: EN word + vertical 3-dot progress + single preferred phonetic ->
+///   4 spacious two-line dark CN option cards + bottom `看答案`
+/// - Stage 2: EN word + blurred meaning bars + clean English-only context card
+///   (target word bolded, CN hidden) + circular `提示一下` TTS button + `认识` / `不认识`
+/// - Stage 3: Bare EN word + blurred meaning bars + final prompt + `认识` / `不认识`
 ///
-/// Wrong answers immediately show [WordDetailContent] with a bottom `下一词`
-/// action bar; Stage 3 pass persists immediately via `completeNewWordLearn` so
-/// mid-session exit never loses progress.
+/// Every interaction enters minimalist [WordDetailContent] with a pinned bottom
+/// `下一词` action bar and an optional lightweight `记错了` undo button whenever
+/// `engine.canUndoAsWrong` is `true`.
 class LearnScreen extends StatefulWidget {
   const LearnScreen({
     super.key,
@@ -33,8 +36,8 @@ class LearnScreen extends StatefulWidget {
     this.onSpeak,
     this.random,
     this.now,
-    this.choiceFeedbackDuration = const Duration(milliseconds: 260),
-    this.wrongFeedbackDuration = const Duration(milliseconds: 360),
+    this.choiceFeedbackDuration = const Duration(milliseconds: 220),
+    this.wrongFeedbackDuration = const Duration(milliseconds: 300),
   });
 
   final VocabRepository repository;
@@ -50,8 +53,6 @@ class LearnScreen extends StatefulWidget {
 }
 
 class _LearnScreenState extends State<LearnScreen> {
-  static const Color _errorCoral = Color(0xFFF87171);
-
   bool _loading = true;
   String? _errorMessage;
 
@@ -68,16 +69,16 @@ class _LearnScreenState extends State<LearnScreen> {
 
   PronunciationAccent _accent = UserPreferences.defaultPronunciationAccent;
   final Set<int> _starredWordIds = <int>{};
+  final Set<int> _persistedCompletedWordIds = <int>{};
   bool _togglingStar = false;
   bool _persistingStep = false;
+  bool _navigatingChild = false;
 
   int? _selectedOptionIndex;
   bool? _selectedOptionCorrect;
   Timer? _choiceTimer;
 
-  WordEntry? _detailWord;
-  String? _detailCaption;
-  bool _navigatingRelated = false;
+  WordEntry? _lastCompletedWord;
 
   @override
   void initState() {
@@ -96,10 +97,10 @@ class _LearnScreenState extends State<LearnScreen> {
     setState(() {
       _loading = true;
       _errorMessage = null;
-      _detailWord = null;
-      _detailCaption = null;
       _selectedOptionIndex = null;
       _selectedOptionCorrect = null;
+      _lastCompletedWord = null;
+      _persistedCompletedWordIds.clear();
     });
 
     try {
@@ -175,8 +176,12 @@ class _LearnScreenState extends State<LearnScreen> {
   }
 
   void _prepareOptionsForCurrentItem() {
-    final item = _engine?.currentItem;
-    if (item == null || item.stage == LearnStage.spelling) {
+    final engine = _engine;
+    final item = engine?.currentItem;
+    if (engine == null ||
+        engine.showingDetail ||
+        item == null ||
+        item.stage != LearnStage.stage1) {
       setState(() {
         _currentOptions = const [];
         _selectedOptionIndex = null;
@@ -207,7 +212,7 @@ class _LearnScreenState extends State<LearnScreen> {
 
   Future<void> _handleAccentChanged(PronunciationAccent nextAccent) async {
     if (_accent == nextAccent) return;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _accent = nextAccent;
     });
@@ -218,10 +223,20 @@ class _LearnScreenState extends State<LearnScreen> {
     }
   }
 
+  Future<void> _handleToggleAccentAndSpeak(WordEntry word) async {
+    final nextAccent = _accent.toggled;
+    await _handleAccentChanged(nextAccent);
+    final resolved = resolveWordPhonetic(word, nextAccent);
+    await _handleSpeak(
+      word.word,
+      language: resolved.displayAccent.ttsLanguage,
+    );
+  }
+
   Future<void> _handleToggleStar(WordEntry word) async {
     if (_togglingStar) return;
     _togglingStar = true;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     try {
       final nextStarred = await widget.repository.toggleStar(word);
       if (!mounted) return;
@@ -238,12 +253,59 @@ class _LearnScreenState extends State<LearnScreen> {
     }
   }
 
+  Future<void> _commitPendingCompletionIfNeeded() async {
+    final detail = _engine?.activeDetail;
+    if (detail == null || !detail.wordCompleted) return;
+    if (!_persistedCompletedWordIds.add(detail.word.id)) return;
+    await widget.repository.completeNewWordLearn(
+      detail.word.id,
+      now: widget.now,
+    );
+    _learnedTodayInBook++;
+    _lastCompletedWord = detail.word;
+    widget.onDataMutated?.call();
+  }
+
+  Future<void> _handleBackPressed() async {
+    if (_persistingStep) return;
+    _persistingStep = true;
+    try {
+      await _commitPendingCompletionIfNeeded();
+    } finally {
+      _persistingStep = false;
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _handleOpenPrevWord() async {
+    final prev = _lastCompletedWord;
+    if (prev == null || _navigatingChild) return;
+    _navigatingChild = true;
+    AppHaptics.selectionClick();
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => WordDetailScreen(
+            entry: prev,
+            repository: widget.repository,
+            initialAccent: _accent,
+            onSpeak: _handleSpeak,
+            onStarChanged: widget.onDataMutated,
+          ),
+        ),
+      );
+    } finally {
+      _navigatingChild = false;
+    }
+  }
+
   Future<void> _handleSlashCurrent() async {
     final engine = _engine;
     final current = engine?.currentItem;
     if (engine == null ||
         current == null ||
-        _detailWord != null ||
+        engine.showingDetail ||
         _persistingStep ||
         _selectedOptionIndex != null) {
       return;
@@ -251,7 +313,7 @@ class _LearnScreenState extends State<LearnScreen> {
 
     _choiceTimer?.cancel();
     _persistingStep = true;
-    HapticFeedback.lightImpact();
+    AppHaptics.lightImpact();
 
     try {
       final outcome = engine.skipCurrentAsMastered();
@@ -260,6 +322,7 @@ class _LearnScreenState extends State<LearnScreen> {
         now: widget.now,
       );
       _learnedTodayInBook++;
+      _lastCompletedWord = outcome.word;
       widget.onDataMutated?.call();
       if (!mounted) return;
 
@@ -281,6 +344,7 @@ class _LearnScreenState extends State<LearnScreen> {
   void _handleOptionTap(int index) {
     final engine = _engine;
     if (engine == null ||
+        engine.showingDetail ||
         _selectedOptionIndex != null ||
         _persistingStep ||
         index < 0 ||
@@ -289,7 +353,7 @@ class _LearnScreenState extends State<LearnScreen> {
     }
 
     final selected = _currentOptions[index];
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _selectedOptionIndex = index;
       _selectedOptionCorrect = selected.isCorrect;
@@ -302,55 +366,66 @@ class _LearnScreenState extends State<LearnScreen> {
     _choiceTimer?.cancel();
     _choiceTimer = Timer(delay, () {
       if (!mounted) return;
-      final outcome = engine.submitChoiceAnswer(selected);
-      if (outcome.shouldShowDetailCard) {
-        setState(() {
-          _detailWord = outcome.word;
-          _detailCaption = '记一下释义，稍后将再次巩固';
-          _selectedOptionIndex = null;
-          _selectedOptionCorrect = null;
-        });
-      } else {
-        _prepareOptionsForCurrentItem();
-      }
+      engine.submitChoiceAnswer(selected);
+      setState(() {
+        _selectedOptionIndex = null;
+        _selectedOptionCorrect = null;
+      });
     });
   }
 
-  Future<void> _handleSpellingCompleted(
-    String userInput,
-    SpellingEvaluation evaluation,
-  ) async {
+  void _handleRevealAnswer() {
     final engine = _engine;
-    if (engine == null || _persistingStep) return;
+    if (engine == null ||
+        engine.showingDetail ||
+        _selectedOptionIndex != null ||
+        _persistingStep) {
+      return;
+    }
+    AppHaptics.selectionClick();
+    _choiceTimer?.cancel();
+    engine.submitRevealAnswer();
+    setState(() {
+      _selectedOptionIndex = null;
+      _selectedOptionCorrect = null;
+    });
+  }
+
+  void _handleRecallJudgment({required bool recognized}) {
+    final engine = _engine;
+    if (engine == null || engine.showingDetail || _persistingStep) return;
+    AppHaptics.selectionClick();
+    engine.submitRecallJudgment(recognized: recognized);
+    setState(() {});
+  }
+
+  void _handleUndoLastPassAsWrong() {
+    final engine = _engine;
+    if (engine == null || !engine.canUndoAsWrong || _persistingStep) return;
+    AppHaptics.selectionClick();
+    engine.undoLastPassAsWrong();
+    setState(() {});
+  }
+
+  Future<void> _handleAdvanceFromDetail() async {
+    final engine = _engine;
+    if (engine == null || !engine.showingDetail || _persistingStep) return;
+
     _persistingStep = true;
-
+    AppHaptics.selectionClick();
     try {
-      final outcome = engine.submitSpelling(userInput);
-      if (outcome.wordCompleted) {
-        await widget.repository.completeNewWordLearn(
-          outcome.word.id,
-          now: widget.now,
-        );
-        _learnedTodayInBook++;
-        widget.onDataMutated?.call();
-        if (!mounted) return;
+      await _commitPendingCompletionIfNeeded();
+      engine.advanceFromDetail();
+      if (!mounted) return;
 
-        if (engine.isFinished) {
-          setState(() {
-            _currentOptions = const [];
-          });
-          await _refreshSummaryStats();
-        } else {
-          _prepareOptionsForCurrentItem();
-        }
-      } else if (outcome.shouldShowDetailCard) {
-        if (!mounted) return;
+      if (engine.isFinished) {
         setState(() {
-          _detailWord = outcome.word;
-          _detailCaption = '拼写未通过，稍后将重新测验';
+          _currentOptions = const [];
+          _selectedOptionIndex = null;
+          _selectedOptionCorrect = null;
         });
+        await _refreshSummaryStats();
       } else {
-        if (!mounted) return;
         _prepareOptionsForCurrentItem();
       }
     } finally {
@@ -358,19 +433,10 @@ class _LearnScreenState extends State<LearnScreen> {
     }
   }
 
-  void _handleDismissDetailCard() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _detailWord = null;
-      _detailCaption = null;
-    });
-    _prepareOptionsForCurrentItem();
-  }
-
   Future<void> _handleRelatedWordTap(String rawWord) async {
     final query = rawWord.trim();
-    if (query.isEmpty || _navigatingRelated) return;
-    _navigatingRelated = true;
+    if (query.isEmpty || _navigatingChild) return;
+    _navigatingChild = true;
     try {
       final target = await widget.repository.getWordByText(query);
       if (!mounted || target == null) return;
@@ -386,7 +452,7 @@ class _LearnScreenState extends State<LearnScreen> {
         ),
       );
     } finally {
-      _navigatingRelated = false;
+      _navigatingChild = false;
     }
   }
 
@@ -402,56 +468,86 @@ class _LearnScreenState extends State<LearnScreen> {
     );
   }
 
-  static String _stripPhoneticDelimiters(String raw) {
-    var cleaned = raw.trim();
-    while (cleaned.startsWith('/') || cleaned.startsWith('[')) {
-      cleaned = cleaned.substring(1).trim();
+  Future<void> _openSpellingPractice() async {
+    final engine = _engine;
+    if (engine == null || engine.completedWords.isEmpty || _navigatingChild) {
+      return;
     }
-    while (cleaned.endsWith('/') || cleaned.endsWith(']')) {
-      cleaned = cleaned.substring(0, cleaned.length - 1).trim();
+    _navigatingChild = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SpellingPracticeScreen(
+            words: engine.completedWords,
+            repository: widget.repository,
+            initialAccent: _accent,
+            onDataMutated: widget.onDataMutated,
+            onSpeak: widget.onSpeak,
+            random: widget.random,
+          ),
+        ),
+      );
+    } finally {
+      _navigatingChild = false;
     }
-    return cleaned;
   }
 
-  ({PronunciationAccent displayAccent, String phonetic}) _resolvePhonetic(
-    WordEntry entry,
-  ) {
-    final us = _stripPhoneticDelimiters(entry.phoneticUs);
-    final uk = _stripPhoneticDelimiters(entry.phoneticUk);
-
-    if (_accent == PronunciationAccent.us) {
-      if (us.isNotEmpty) {
-        return (displayAccent: PronunciationAccent.us, phonetic: us);
-      }
-      if (uk.isNotEmpty) {
-        return (displayAccent: PronunciationAccent.uk, phonetic: uk);
-      }
-      return (displayAccent: PronunciationAccent.us, phonetic: '');
+  /// Resolves the best English-only context text (Chinese stripped) for Stage 2:
+  /// 1. Curated highest-quality English sentence
+  /// 2. Curated English collocation/phrase (fallback to raw engine phrase)
+  /// 3. First line of English definition snippet
+  String _resolveStage2ContextEnglish(WordEntry word) {
+    final sentences = selectOrderedSentences(word);
+    if (sentences.isNotEmpty && sentences.first.en.trim().isNotEmpty) {
+      return sentences.first.en.trim();
     }
-
-    if (uk.isNotEmpty) {
-      return (displayAccent: PronunciationAccent.uk, phonetic: uk);
+    final curatedPhrases = curateWordPhrases(word.phrases, word.word);
+    if (curatedPhrases.isNotEmpty && curatedPhrases.first.en.trim().isNotEmpty) {
+      return curatedPhrases.first.en.trim();
     }
-    if (us.isNotEmpty) {
-      return (displayAccent: PronunciationAccent.us, phonetic: us);
+    final engineContext = LearnContextPrompt.resolve(word);
+    if (engineContext.hasContext) {
+      return engineContext.englishText;
     }
-    return (displayAccent: PronunciationAccent.uk, phonetic: '');
+    final def = word.normalizedDefinition;
+    if (def.isNotEmpty) {
+      final firstLine = def
+          .split('\n')
+          .map((line) => line.trim())
+          .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+      if (firstLine.isNotEmpty) return firstLine;
+    }
+    return '';
   }
 
-  String _coreMeaningForStage2(WordEntry word) {
-    final raw = word.normalizedTranslation;
-    if (raw.isEmpty) return word.briefTranslation;
-    final lines = raw
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .take(2)
-        .toList(growable: false);
-    return lines.isEmpty ? word.briefTranslation : lines.join('\n');
+  StudyOptionVisualState _optionVisualState(int index) {
+    if (_selectedOptionIndex == null) return StudyOptionVisualState.idle;
+    final option = _currentOptions[index];
+    if (index == _selectedOptionIndex) {
+      return _selectedOptionCorrect == true
+          ? StudyOptionVisualState.correct
+          : StudyOptionVisualState.wrong;
+    }
+    if (_selectedOptionCorrect == false && option.isCorrect) {
+      return StudyOptionVisualState.correct;
+    }
+    return StudyOptionVisualState.dimmed;
   }
 
   @override
   Widget build(BuildContext context) {
+    final engine = _engine;
+    final hasSession = engine != null && engine.totalInitialWords > 0;
+    final isShowingSummary = hasSession && engine.isFinished;
+    final activeWord = engine?.activeDetail?.word ?? engine?.currentItem?.word;
+    final isStarred =
+        activeWord != null && _starredWordIds.contains(activeWord.id);
+    final showSlash = !_loading &&
+        engine != null &&
+        !engine.showingDetail &&
+        engine.currentItem != null &&
+        !isShowingSummary;
+
     return Scaffold(
       key: const Key('learn_screen'),
       backgroundColor: HakimiColors.bgVoid,
@@ -465,99 +561,35 @@ class _LearnScreenState extends State<LearnScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildTopBar(),
+                  StudyTopBar(
+                    backButtonKey: const Key('learn_back_btn'),
+                    onBack: _handleBackPressed,
+                    progressTextKey: const Key('learn_progress_text'),
+                    progressText: (!_loading && hasSession && !isShowingSummary)
+                        ? '${engine.finishedWordCount}/${engine.totalInitialWords}'
+                        : null,
+                    prevWordButtonKey: const Key('learn_prev_word_btn'),
+                    showPrevWordButton:
+                        !_loading && hasSession && !isShowingSummary,
+                    canOpenPrevWord: _lastCompletedWord != null,
+                    onOpenPrevWord: _handleOpenPrevWord,
+                    starButtonKey: const Key('learn_star_btn'),
+                    showStarButton:
+                        !_loading && activeWord != null && !isShowingSummary,
+                    isStarred: isStarred,
+                    onToggleStar: activeWord != null
+                        ? () => _handleToggleStar(activeWord)
+                        : null,
+                    slashButtonKey: const Key('learn_slash_btn'),
+                    showSlashButton: showSlash,
+                    onSlash: _handleSlashCurrent,
+                  ),
                   Expanded(child: _buildBody()),
                 ],
               ),
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildTopBar() {
-    final engine = _engine;
-    final currentItem = engine?.currentItem;
-    final hasSession = engine != null && engine.totalInitialWords > 0;
-    final isShowingSummary = hasSession && engine.isFinished && _detailWord == null;
-    final activeWord = _detailWord ?? currentItem?.word;
-    final isStarred =
-        activeWord != null && _starredWordIds.contains(activeWord.id);
-    final showSlash = !_loading &&
-        _detailWord == null &&
-        currentItem != null &&
-        !isShowingSummary;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 6, 10, 4),
-      child: Row(
-        children: [
-          IconButton(
-            key: const Key('learn_back_btn'),
-            onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(
-              Icons.arrow_back_ios_new_rounded,
-              size: 19,
-              color: HakimiColors.textPrimary,
-            ),
-            tooltip: '返回',
-          ),
-          if (!_loading && hasSession && !isShowingSummary) ...[
-            Text(
-              '${engine.finishedWordCount}/${engine.totalInitialWords}',
-              key: const Key('learn_progress_text'),
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-            ),
-            if (_detailWord == null && currentItem != null) ...[
-              const SizedBox(width: 14),
-              _StageProgressDots(
-                key: const Key('learn_stage_dots'),
-                currentStep: currentItem.stage.stepNumber,
-              ),
-            ],
-          ],
-          const Spacer(),
-          if (!_loading && activeWord != null && !isShowingSummary)
-            IconButton(
-              key: const Key('learn_star_btn'),
-              onPressed: () => _handleToggleStar(activeWord),
-              tooltip: isStarred ? '移出生词本' : '加入生词本',
-              icon: Icon(
-                isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
-                size: 22,
-                color: isStarred
-                    ? HakimiColors.starGold
-                    : HakimiColors.textSecondary,
-              ),
-            ),
-          if (showSlash)
-            TextButton(
-              key: const Key('learn_slash_btn'),
-              onPressed: _handleSlashCurrent,
-              style: TextButton.styleFrom(
-                foregroundColor: HakimiColors.starCyan,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                minimumSize: const Size(36, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: const Text(
-                '熟',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -597,13 +629,13 @@ class _LearnScreenState extends State<LearnScreen> {
       );
     }
 
-    if (_detailWord != null) {
-      return _buildDetailState(_detailWord!);
-    }
-
     final engine = _engine;
     if (engine == null || engine.totalInitialWords == 0) {
       return _buildEmptyQueueView();
+    }
+
+    if (engine.showingDetail && engine.activeDetail != null) {
+      return _buildDetailState(engine.activeDetail!);
     }
 
     if (engine.isFinished) {
@@ -613,6 +645,9 @@ class _LearnScreenState extends State<LearnScreen> {
         slashedCount: engine.masteredWords.length,
         streakDays: _streakDays,
         dueReviewCount: _dueReviewCount,
+        spellingWordCount: engine.completedWords.length,
+        onStartSpelling:
+            engine.completedWords.isNotEmpty ? _openSpellingPractice : null,
         onGoToReview: _dueReviewCount > 0 ? _goToReview : null,
         onLearnMore: _unlearnedInBook > 0 ? _startExtraBatch : null,
         onReturnHome: () => Navigator.of(context).pop(),
@@ -621,183 +656,397 @@ class _LearnScreenState extends State<LearnScreen> {
 
     final currentItem = engine.currentItem!;
     return switch (currentItem.stage) {
-      LearnStage.enToCnChoice => _buildStage1(currentItem),
-      LearnStage.cnToEnChoice => _buildStage2(currentItem),
-      LearnStage.spelling => ScrambledSpellingView(
-          key: ValueKey<String>(
-            'learn_spelling_${currentItem.word.id}_${currentItem.mistakeCount}',
-          ),
-          entry: currentItem.word,
-          accent: _accent,
-          onSpeak: _handleSpeak,
-          random: widget.random,
-          onCompleted: _handleSpellingCompleted,
-        ),
+      LearnStage.stage1 => _buildStage1(currentItem),
+      LearnStage.stage2 => _buildStage2(currentItem),
+      LearnStage.stage3 => _buildStage3(currentItem),
     };
   }
 
-  Widget _buildStage1(LearnQueueItem item) {
+  /// Shared top-left aligned headword + right-side 3 vertical dots + single
+  /// switchable preferred phonetic row across all 3 Learn stages.
+  Widget _buildWordHeader(LearnQueueItem item, {required Key wordKey}) {
     final word = item.word;
-    final resolved = _resolvePhonetic(word);
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final resolved = resolveWordPhonetic(word, _accent);
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(22, 18, 22, 24 + bottomInset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Spacer(flex: 2),
-          Text(
-            word.word,
-            key: const Key('learn_stage1_word'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: HakimiColors.textPrimary,
-              fontSize: 34,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.3,
-              height: 1.15,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Center(
-            child: _SinglePhoneticLine(
-              displayAccent: resolved.displayAccent,
-              phonetic: resolved.phonetic,
-              onToggleAccent: () => _handleAccentChanged(_accent.toggled),
-              onSpeak: () => _handleSpeak(
-                word.word,
-                language: resolved.displayAccent.ttsLanguage,
-              ),
-            ),
-          ),
-          const Spacer(flex: 3),
-          _buildChoiceOptionsList(QuizDirection.enToCn),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStage2(LearnQueueItem item) {
-    final meaning = _coreMeaningForStage2(item.word);
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(22, 18, 22, 24 + bottomInset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Spacer(flex: 2),
-          Text(
-            meaning,
-            key: const Key('learn_stage2_meaning'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: HakimiColors.textPrimary,
-              fontSize: 22,
-              fontWeight: FontWeight.w600,
-              height: 1.5,
-            ),
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            '选出对应的英文单词',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: HakimiColors.textMuted,
-              fontSize: 12.5,
-            ),
-          ),
-          const Spacer(flex: 3),
-          _buildChoiceOptionsList(QuizDirection.cnToEn),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChoiceOptionsList(QuizDirection direction) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (var i = 0; i < _currentOptions.length; i++) ...[
-          if (i > 0) const SizedBox(height: 11),
-          _FlatChoiceOptionTile(
-            key: Key('learn_option_$i'),
-            label: _currentOptions[i].labelFor(direction),
-            isEnglish: direction == QuizDirection.cnToEn,
-            visualState: _optionVisualState(i),
-            onTap: _selectedOptionIndex == null ? () => _handleOptionTap(i) : null,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Flexible(
+              child: Text(
+                word.word,
+                key: wordKey,
+                style: const TextStyle(
+                  color: HakimiColors.textPrimary,
+                  fontSize: 36,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.25,
+                  height: 1.15,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            _VerticalStageDots(
+              key: const Key('learn_stage_dots'),
+              currentStep: item.stage.stepNumber,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        StudyPhoneticRow(
+          displayAccent: resolved.displayAccent,
+          phonetic: resolved.phonetic,
+          accentToggleKey: const Key('learn_accent_toggle'),
+          speakKey: const Key('learn_phonetic_speak'),
+          onToggleAccentAndSpeak: () => _handleToggleAccentAndSpeak(word),
+          onSpeak: () => _handleSpeak(
+            word.word,
+            language: resolved.displayAccent.ttsLanguage,
           ),
-        ],
+        ),
       ],
     );
   }
 
-  _OptionVisualState _optionVisualState(int index) {
-    if (_selectedOptionIndex == null) return _OptionVisualState.idle;
-    final option = _currentOptions[index];
-    if (index == _selectedOptionIndex) {
-      return _selectedOptionCorrect == true
-          ? _OptionVisualState.correct
-          : _OptionVisualState.wrong;
-    }
-    if (_selectedOptionCorrect == false && option.isCorrect) {
-      return _OptionVisualState.correct;
-    }
-    return _OptionVisualState.dimmed;
-  }
-
-  Widget _buildDetailState(WordEntry word) {
+  /// Stage 1: EN word -> 4 spacious two-line dark CN option cards + bottom `看答案`.
+  Widget _buildStage1(LearnQueueItem item) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return SingleChildScrollView(
-      key: const Key('learn_detail_scroll_view'),
-      padding: EdgeInsets.fromLTRB(18, 4, 18, 28 + bottomInset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_detailCaption != null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text(
-                _detailCaption!,
-                key: const Key('learn_detail_caption'),
-                style: TextStyle(
-                  color: _errorCoral.withValues(alpha: 0.92),
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(22, 16, 22, 18 + bottomInset),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, constraints.maxHeight - 34 - bottomInset),
             ),
-          ],
-          WordDetailContent(
-            entry: word,
-            accent: _accent,
-            onAccentChanged: _handleAccentChanged,
-            onSpeak: _handleSpeak,
-            onWordTap: _handleRelatedWordTap,
-            bottomActionBar: FilledButton(
-              key: const Key('learn_detail_next_btn'),
-              onPressed: _handleDismissDetailCard,
-              style: FilledButton.styleFrom(
-                backgroundColor: HakimiColors.primaryPurple,
-                foregroundColor: const Color(0xFF120C29),
-                padding: const EdgeInsets.symmetric(vertical: 15),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildWordHeader(
+                      item,
+                      wordKey: const Key('learn_stage1_word'),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      '先回想词义再选择，想不起来『看答案』',
+                      key: const Key('learn_stage1_hint'),
+                      style: TextStyle(
+                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                        fontSize: 13.5,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              child: const Text(
-                '下一词',
-                style: TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w700,
+                Padding(
+                  padding: const EdgeInsets.only(top: 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < _currentOptions.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 12),
+                        StudyChoiceOptionCard(
+                          key: Key('learn_option_$i'),
+                          translation: _currentOptions[i].translation,
+                          visualState: _optionVisualState(i),
+                          onTap: _selectedOptionIndex == null
+                              ? () => _handleOptionTap(i)
+                              : null,
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                      Center(
+                        child: StudyUnderlineActionButton(
+                          key: const Key('learn_reveal_answer_btn'),
+                          label: '看答案',
+                          indicatorColor: studyErrorCoral,
+                          filledSurface: false,
+                          onTap: _selectedOptionIndex == null
+                              ? _handleRevealAnswer
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
-        ],
-      ),
+        );
+      },
+    );
+  }
+
+  /// Stage 2: English-only context sentence recall + circular `提示一下` TTS button
+  /// + bottom `认识` / `不认识`.
+  Widget _buildStage2(LearnQueueItem item) {
+    final word = item.word;
+    final resolved = resolveWordPhonetic(word, _accent);
+    final contextEn = _resolveStage2ContextEnglish(word);
+    final highlightRegex = buildWordHighlightRegExp(
+      word.word,
+      exchangeItems: word.exchangeItems,
+    );
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(22, 16, 22, 22 + bottomInset),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildWordHeader(
+                      item,
+                      wordKey: const Key('learn_stage2_word'),
+                    ),
+                    const SizedBox(height: 20),
+                    const StudyBlurredBars(
+                      key: Key('learn_stage2_blurred_bars'),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (contextEn.isNotEmpty)
+                        Container(
+                          key: const Key('learn_stage2_context_card'),
+                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                          decoration: BoxDecoration(
+                            color: HakimiColors.surfaceCard
+                                .withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.06),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: StudyHighlightedEnglishText(
+                            text: contextEn,
+                            highlightRegex: highlightRegex,
+                            fontSize: 16,
+                          ),
+                        ),
+                      const SizedBox(height: 24),
+                      Center(
+                        child: _Stage2HintBulbButton(
+                          key: const Key('learn_stage2_hint_btn'),
+                          onTap: () {
+                            AppHaptics.selectionClick();
+                            _handleSpeak(
+                              word.word,
+                              language: resolved.displayAccent.ttsLanguage,
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: StudyUnderlineActionButton(
+                        key: const Key('learn_btn_know'),
+                        label: '认识',
+                        indicatorColor: HakimiColors.successMint,
+                        onTap: () => _handleRecallJudgment(recognized: true),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: StudyUnderlineActionButton(
+                        key: const Key('learn_btn_forgot'),
+                        label: '不认识',
+                        indicatorColor: studyErrorCoral,
+                        onTap: () => _handleRecallJudgment(recognized: false),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Stage 3: Bare-word final recognition judgment with generous focus space
+  /// and bottom `认识` / `不认识`.
+  Widget _buildStage3(LearnQueueItem item) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(22, 16, 22, 22 + bottomInset),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildWordHeader(
+                      item,
+                      wordKey: const Key('learn_stage3_word'),
+                    ),
+                    const SizedBox(height: 20),
+                    const StudyBlurredBars(
+                      key: Key('learn_stage3_blurred_bars'),
+                    ),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(height: 36),
+                    Text(
+                      '本词最后一关 😊：请在无提示的情况下判断',
+                      key: const Key('learn_stage3_hint'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                        fontSize: 13.5,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: StudyUnderlineActionButton(
+                            key: const Key('learn_btn_know'),
+                            label: '认识',
+                            indicatorColor: HakimiColors.successMint,
+                            onTap: () =>
+                                _handleRecallJudgment(recognized: true),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: StudyUnderlineActionButton(
+                            key: const Key('learn_btn_forgot'),
+                            label: '不认识',
+                            indicatorColor: studyErrorCoral,
+                            onTap: () =>
+                                _handleRecallJudgment(recognized: false),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailState(LearnDetailState detail) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final canUndo = _engine?.canUndoAsWrong ?? false;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            key: const Key('learn_detail_scroll_view'),
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+            child: WordDetailContent(
+              entry: detail.word,
+              accent: _accent,
+              onAccentChanged: _handleAccentChanged,
+              onSpeak: _handleSpeak,
+              onWordTap: _handleRelatedWordTap,
+            ),
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(22, 10, 22, 20 + bottomInset),
+          child: Row(
+            children: [
+              if (canUndo) ...[
+                OutlinedButton(
+                  key: const Key('learn_detail_undo_btn'),
+                  onPressed: _handleUndoLastPassAsWrong,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: studyErrorCoral.withValues(alpha: 0.92),
+                    side: BorderSide(
+                      color: studyErrorCoral.withValues(alpha: 0.35),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 15,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Text(
+                    '记错了',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: FilledButton(
+                  key: const Key('learn_detail_next_btn'),
+                  onPressed: _handleAdvanceFromDetail,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.primaryPurple,
+                    foregroundColor: const Color(0xFF120C29),
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  child: const Text(
+                    '下一词',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -890,8 +1139,12 @@ class _LearnScreenState extends State<LearnScreen> {
   }
 }
 
-class _StageProgressDots extends StatelessWidget {
-  const _StageProgressDots({
+/// 3 vertical progress dots positioned right next to the English headword:
+/// - Stage 1: 0 green, 3 gray
+/// - Stage 2: 1 green, 2 gray
+/// - Stage 3: 2 green, 1 gray
+class _VerticalStageDots extends StatelessWidget {
+  const _VerticalStageDots({
     super.key,
     required this.currentStep,
   });
@@ -900,23 +1153,21 @@ class _StageProgressDots extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    final passedCount = (currentStep - 1).clamp(0, 3);
+    return Column(
       mainAxisSize: MainAxisSize.min,
-      children: List.generate(3, (index) {
-        final step = index + 1;
-        final isActive = step == currentStep;
-        final isPassed = step < currentStep;
+      children: List<Widget>.generate(3, (index) {
+        final isGreen = index < passedCount;
         return Container(
-          width: isActive ? 14 : 6,
-          height: 6,
-          margin: EdgeInsets.only(right: index < 2 ? 5 : 0),
+          key: Key('learn_stage_dot_$index'),
+          width: 6.5,
+          height: 6.5,
+          margin: EdgeInsets.only(bottom: index < 2 ? 4.5 : 0),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(99),
-            color: isActive
-                ? HakimiColors.primaryPurple
-                : (isPassed
-                    ? HakimiColors.successMint.withValues(alpha: 0.85)
-                    : Colors.white.withValues(alpha: 0.16)),
+            shape: BoxShape.circle,
+            color: isGreen
+                ? HakimiColors.successMint
+                : Colors.white.withValues(alpha: 0.22),
           ),
         );
       }),
@@ -924,152 +1175,55 @@ class _StageProgressDots extends StatelessWidget {
   }
 }
 
-class _SinglePhoneticLine extends StatelessWidget {
-  const _SinglePhoneticLine({
-    required this.displayAccent,
-    required this.phonetic,
-    required this.onToggleAccent,
-    required this.onSpeak,
-  });
-
-  final PronunciationAccent displayAccent;
-  final String phonetic;
-  final VoidCallback onToggleAccent;
-  final VoidCallback onSpeak;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const Key('learn_accent_toggle'),
-            onTap: onToggleAccent,
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-              child: Text(
-                displayAccent.shortLabel,
-                style: const TextStyle(
-                  color: HakimiColors.starCyan,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const Key('learn_phonetic_speak'),
-            onTap: onSpeak,
-            borderRadius: BorderRadius.circular(8),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.volume_up_rounded,
-                    size: 16.5,
-                    color: HakimiColors.softLavender.withValues(alpha: 0.88),
-                  ),
-                  if (phonetic.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      '/$phonetic/',
-                      style: const TextStyle(
-                        color: HakimiColors.textSecondary,
-                        fontSize: 14.5,
-                        letterSpacing: 0.15,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-enum _OptionVisualState {
-  idle,
-  correct,
-  wrong,
-  dimmed,
-}
-
-class _FlatChoiceOptionTile extends StatelessWidget {
-  const _FlatChoiceOptionTile({
+/// Circular lightbulb TTS prompt button for Learn Stage 2 (`提示一下`).
+class _Stage2HintBulbButton extends StatelessWidget {
+  const _Stage2HintBulbButton({
     super.key,
-    required this.label,
-    required this.isEnglish,
-    required this.visualState,
     required this.onTap,
   });
 
-  final String label;
-  final bool isEnglish;
-  final _OptionVisualState visualState;
-  final VoidCallback? onTap;
-
-  static const Color _errorCoral = Color(0xFFF87171);
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final (bgColor, borderColor, textColor) = switch (visualState) {
-      _OptionVisualState.idle => (
-          HakimiColors.surfaceCard.withValues(alpha: 0.72),
-          Colors.white.withValues(alpha: 0.06),
-          HakimiColors.textPrimary,
-        ),
-      _OptionVisualState.correct => (
-          HakimiColors.successMint.withValues(alpha: 0.16),
-          HakimiColors.successMint.withValues(alpha: 0.7),
-          HakimiColors.successMint,
-        ),
-      _OptionVisualState.wrong => (
-          _errorCoral.withValues(alpha: 0.16),
-          _errorCoral.withValues(alpha: 0.72),
-          _errorCoral,
-        ),
-      _OptionVisualState.dimmed => (
-          HakimiColors.surfaceCard.withValues(alpha: 0.42),
-          Colors.white.withValues(alpha: 0.04),
-          HakimiColors.textMuted,
-        ),
-    };
-
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.14),
-        child: Ink(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: borderColor, width: 1.0),
-          ),
-          child: Text(
-            label,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: isEnglish ? TextAlign.center : TextAlign.start,
-            style: TextStyle(
-              color: textColor,
-              fontSize: isEnglish ? 17.5 : 15.5,
-              fontWeight: isEnglish ? FontWeight.w600 : FontWeight.w500,
-              height: 1.4,
-            ),
+        borderRadius: BorderRadius.circular(18),
+        splashColor: HakimiColors.starGold.withValues(alpha: 0.18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: HakimiColors.surfaceElevated.withValues(alpha: 0.85),
+                  border: Border.all(
+                    color: HakimiColors.starGold.withValues(alpha: 0.28),
+                    width: 1.0,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.lightbulb_outline_rounded,
+                  size: 22,
+                  color: HakimiColors.starGold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '提示一下',
+                style: TextStyle(
+                  color: HakimiColors.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
         ),
       ),

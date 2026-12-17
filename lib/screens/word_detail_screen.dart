@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
@@ -6,6 +5,7 @@ import '../models/vocab_models.dart';
 import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_haptics.dart';
 import '../widgets/word_detail_content.dart';
 
 /// Full-page minimalist vocabulary detail screen hosting navigation chrome,
@@ -85,7 +85,7 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 
   Future<void> _handleAccentChanged(PronunciationAccent nextAccent) async {
     if (_accent == nextAccent) return;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _accent = nextAccent;
     });
@@ -99,7 +99,7 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   Future<void> _handleToggleStar() async {
     if (_togglingStar) return;
     _togglingStar = true;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     try {
       final nextStarred = await widget.repository.toggleStar(widget.entry);
       if (!mounted) return;
