@@ -18,7 +18,8 @@ import 'review_screen.dart';
 ///   zero-jitter double-layer blink (`home_bg_blink.webp`, every 3~6s for 150ms)
 /// - Silent downward swipe anywhere on the canvas to summon `offline_dict_sheet`
 /// - Top-left lit Gemini icon aligned identically with the unboxing ceremony
-///   destination (tap to replay the full unboxing animation)
+///   destination (tap to check in if not yet checked in today, or replay the
+///   full unboxing animation without duplicate writes once already checked in)
 /// - Top-right restrained check-in statistics (`已签 X` / `连签 Y`)
 /// - Lower-left frosted dark-violet glass `Learn` & `Review` core entry cards
 /// - Right-side character tap interaction surfacing a translucent tsundere
@@ -51,7 +52,7 @@ class HomeScreen extends StatefulWidget {
   final int refreshTick;
   final ValueChanged<HomeDashboardData> onDashboardLoaded;
   final VoidCallback onInitialLoadFailed;
-  final VoidCallback onReplayUnboxing;
+  final ValueChanged<bool> onReplayUnboxing;
   final VoidCallback onDataMutated;
 
   @override
@@ -901,6 +902,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 ),
 
                 // Layer 5: Top-left lit Gemini icon (pixel-aligned with ceremony endpoint).
+                // Tapping triggers today's check-in ceremony when not yet checked in
+                // (e.g. after clearing user data), or replays cleanly when already checked in.
                 Positioned(
                   left: GeminiBadgeAnchor.left,
                   top: topInset + GeminiBadgeAnchor.topOffset,
@@ -909,7 +912,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   child: GestureDetector(
                     key: const Key('home_gemini_replay_btn'),
                     behavior: HitTestBehavior.opaque,
-                    onTap: widget.onReplayUnboxing,
+                    onTap: () => widget.onReplayUnboxing(data.isCheckedInToday),
                     child: const Center(
                       child: GeminiStarEmblem(
                         size: GeminiBadgeAnchor.iconSize,

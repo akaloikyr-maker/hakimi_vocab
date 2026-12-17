@@ -49,8 +49,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   ProfileOverviewData? _overview;
   bool _loading = true;
   bool _clearingUserData = false;
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  bool _seedingReviewWords = false;
 
   @override
   void initState() {
@@ -201,33 +199,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } finally {
       if (mounted) {
         setState(() => _clearingUserData = false);
-      }
-    }
-  }
-
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  Future<void> _handleSeedTemporaryReviewWords() async {
-    if (_seedingReviewWords) return;
-    setState(() => _seedingReviewWords = true);
-    try {
-      final seededCount =
-          await widget.repository.seedTemporaryReviewWords(count: 30);
-      if (!mounted) return;
-      AppHaptics.selectionClick();
-      await _loadOverview(silent: true);
-      if (!mounted) return;
-      widget.onGoalUpdated();
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        SnackBar(
-          duration: const Duration(milliseconds: 2600),
-          content: Text('已生成 $seededCount 个到期复习词，可返回主页进入复习测试'),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _seedingReviewWords = false);
       }
     }
   }
@@ -800,90 +771,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
-              // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
               const SizedBox(height: 16),
-              // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-              StarryGlassCard(
-                key: const Key('profile_temp_seed_review_btn'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14,
-                ),
-                borderRadius: 20,
-                onTap:
-                    _seedingReviewWords ? null : _handleSeedTemporaryReviewWords,
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.science_outlined,
-                      size: 19,
-                      color: HakimiColors.starCyan.withValues(alpha: 0.9),
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: HakimiColors.warmAmber
-                                      .withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(99),
-                                  border: Border.all(
-                                    color: HakimiColors.warmAmber
-                                        .withValues(alpha: 0.42),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Text(
-                                  'v0.4.1 测试',
-                                  style: TextStyle(
-                                    color: HakimiColors.warmAmber,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            '临时测试：生成 30 个待复习词（下版移除）',
-                            style: TextStyle(
-                              color: HakimiColors.textPrimary,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (_seedingReviewWords)
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: HakimiColors.starCyan,
-                        ),
-                      )
-                    else
-                      Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        size: 13,
-                        color: HakimiColors.starCyan.withValues(alpha: 0.75),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
               // Permanent danger action: clear all user-generated study data.
               Material(
                 color: Colors.transparent,

@@ -13,7 +13,8 @@ import 'profile_screen.dart';
 /// - Floating minimalist bottom navigation capsule (`主页` / `词书` / `我的`)
 /// - Fullscreen 4-stage parcel unboxing check-in ceremony overlay triggered
 ///   automatically on launch when not yet checked in today, or on demand via
-///   the top-left lit Gemini icon (replay mode without duplicate DB writes).
+///   the top-left lit Gemini icon (commits today's check-in when unchecked, or
+///   replays without duplicate DB writes when already checked in).
 class MainShell extends StatefulWidget {
   const MainShell({
     super.key,
@@ -34,6 +35,7 @@ class _MainShellState extends State<MainShell> {
   bool _isCheckedInToday = false;
 
   bool _initialCheckResolved = false;
+  bool _checkingBeforeCeremony = false;
   bool _showCeremony = false;
   bool _ceremonyIsReplay = false;
   int _ceremonySessionId = 0;
@@ -89,11 +91,23 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  void _handleReplayUnboxing() {
-    if (_showCeremony) return;
+  Future<void> _handleReplayUnboxing(bool knownCheckedInToday) async {
+    if (_showCeremony || _checkingBeforeCeremony) return;
+    _checkingBeforeCeremony = true;
+    var alreadyCheckedInToday = knownCheckedInToday;
+    try {
+      final dashboard = await widget.repository.loadHomeDashboard();
+      alreadyCheckedInToday = dashboard.isCheckedInToday;
+    } catch (_) {
+      // Fall back to the latest known check-in state if lookup fails.
+    } finally {
+      _checkingBeforeCeremony = false;
+    }
+    if (!mounted || _showCeremony) return;
     setState(() {
+      _isCheckedInToday = alreadyCheckedInToday;
       _showCeremony = true;
-      _ceremonyIsReplay = true;
+      _ceremonyIsReplay = alreadyCheckedInToday;
       _ceremonySessionId++;
     });
   }

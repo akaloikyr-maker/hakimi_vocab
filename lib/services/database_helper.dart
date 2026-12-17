@@ -1656,8 +1656,8 @@ class DatabaseHelper {
 
   /// Clears all user-generated study data (`word_progress`, `daily_logs`,
   /// `custom_words`, `user_plans` in `user_data.db`, plus any residual
-  /// check-in/progress cache keys in `SharedPreferences`), while preserving
-  /// the read-only `vocab.db` dictionary and all user preferences.
+  /// check-in/unboxing/progress cache keys in `SharedPreferences`), while
+  /// preserving the read-only `vocab.db` dictionary and all user preferences.
   Future<void> clearAllUserData() async {
     final db = await userDatabase;
     await db.transaction((txn) async {
@@ -1668,18 +1668,16 @@ class DatabaseHelper {
     });
 
     final prefs = await SharedPreferences.getInstance();
+    await clearUserCachePreferences(prefs);
+  }
+
+  /// Removes all cached user-data, daily check-in date, and unboxing ceremony
+  /// keys from [prefs] while strictly preserving [_preservedPreferenceKeys].
+  static Future<void> clearUserCachePreferences(SharedPreferences prefs) async {
     final keysToRemove = <String>[
       for (final key in prefs.getKeys())
         if (!_preservedPreferenceKeys.contains(key) &&
-            (key.startsWith('hakimi_') ||
-                key.contains('checkin') ||
-                key.contains('check_in') ||
-                key.contains('streak') ||
-                key.contains('progress') ||
-                key.contains('daily_log') ||
-                key.contains('review') ||
-                key.contains('learn') ||
-                key.contains('study_')))
+            _isUserDataCachePreferenceKey(key))
           key,
     ];
     for (final key in keysToRemove) {
@@ -1687,86 +1685,24 @@ class DatabaseHelper {
     }
   }
 
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  /// Seeds [count] due review words from [bookId] into `user_data.db` ->
-  /// `word_progress` for temporary v0.4.1 review testing:
-  /// - First 20 words: `learning`, `stage = 1..3`
-  /// - Next 5 words: `learning`, `stage = 5`
-  /// - Last 5 words: `mastered`, `stage = 6`
-  Future<int> seedTemporaryReviewWordsForBook(
-    String bookId, {
-    int count = 30,
-    DateTime? now,
-  }) async {
-    if (count <= 0) return 0;
-    final allBookWordIds = await getBookWordIds(bookId);
-    if (allBookWordIds.isEmpty) return 0;
-
-    final selectedIds = allBookWordIds.take(count).toList(growable: false);
-    final effectiveNow = now ?? DateTime.now();
-    final learnedDate = SpacedRepetitionScheduler.formatCalendarDate(
-      SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -3),
-    );
-    final yesterdayMidnight =
-        SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -1);
-    final nowUtc = effectiveNow.toUtc();
-    final lastReviewedUtc = yesterdayMidnight.toUtc();
-
-    final existingMap = await getWordProgressMap(selectedIds);
-    final masteredCount =
-        selectedIds.length >= 30 ? 5 : (selectedIds.length >= 3 ? 1 : 0);
-    final stage5Count =
-        selectedIds.length >= 30 ? 5 : (selectedIds.length >= 3 ? 1 : 0);
-    final regularLearningCount =
-        selectedIds.length - masteredCount - stage5Count;
-
-    final db = await userDatabase;
-    await db.transaction((txn) async {
-      final batch = txn.batch();
-      for (var i = 0; i < selectedIds.length; i++) {
-        final wordId = selectedIds[i];
-        final existing = existingMap[wordId];
-
-        final WordLearningStatus status;
-        final int stage;
-        if (i < regularLearningCount) {
-          status = WordLearningStatus.learning;
-          stage = (i % 3) + 1;
-        } else if (i < regularLearningCount + stage5Count) {
-          status = WordLearningStatus.learning;
-          stage = 5;
-        } else {
-          status = WordLearningStatus.mastered;
-          stage = SpacedRepetitionScheduler.masteredStageThreshold;
-        }
-
-        final intervalDays = SpacedRepetitionScheduler.intervalDaysForStage(
-          stage,
-        );
-        final progress = WordProgress(
-          wordId: wordId,
-          stability: intervalDays.toDouble(),
-          difficulty: existing?.difficulty ?? 0.0,
-          nextReviewAt: yesterdayMidnight,
-          reps: math.max(existing?.reps ?? 0, stage),
-          lapseCount: existing?.lapseCount ?? 0,
-          stage: stage,
-          learnedDate: learnedDate,
-          lastReviewedAt: lastReviewedUtc,
-          status: status,
-          isStarred: existing?.isStarred ?? false,
-          updatedAt: nowUtc,
-        );
-        batch.insert(
-          'word_progress',
-          progress.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-      await batch.commit(noResult: true);
-    });
-
-    return selectedIds.length;
+  static bool _isUserDataCachePreferenceKey(String key) {
+    final lower = key.toLowerCase();
+    return lower.startsWith('hakimi_') ||
+        lower.contains('checkin') ||
+        lower.contains('check_in') ||
+        lower.contains('checked_in') ||
+        lower.contains('checkedin') ||
+        lower.contains('unbox') ||
+        lower.contains('ceremony') ||
+        lower.contains('intro') ||
+        lower.contains('sign_in') ||
+        lower.contains('signin') ||
+        lower.contains('streak') ||
+        lower.contains('progress') ||
+        lower.contains('daily_log') ||
+        lower.contains('review') ||
+        lower.contains('learn') ||
+        lower.contains('study_');
   }
 
   /// Counts words in [bookId] currently due for review (`status IN ('学习中', '已掌握')`,

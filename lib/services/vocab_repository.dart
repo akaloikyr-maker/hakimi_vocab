@@ -226,9 +226,6 @@ abstract class VocabRepository {
 
   Future<void> clearAllUserData();
 
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  Future<int> seedTemporaryReviewWords({int count = 30});
-
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30});
 
   Future<WordEntry?> getWordById(int wordId);
@@ -459,16 +456,6 @@ class SqliteVocabRepository implements VocabRepository {
   @override
   Future<void> clearAllUserData() {
     return _db.clearAllUserData();
-  }
-
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  @override
-  Future<int> seedTemporaryReviewWords({int count = 30}) async {
-    final activeBook = await _resolveActiveBook();
-    return _db.seedTemporaryReviewWordsForBook(
-      activeBook.id,
-      count: count,
-    );
   }
 
   @override

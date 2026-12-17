@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hakimi_vocab/main.dart';
 import 'package:hakimi_vocab/models/user_data_models.dart';
 import 'package:hakimi_vocab/models/vocab_models.dart';
@@ -516,61 +517,6 @@ class _FakeVocabRepository implements VocabRepository {
         slashedCount: 0,
       );
     }
-  }
-
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
-  @override
-  Future<int> seedTemporaryReviewWords({int count = 30}) async {
-    if (count <= 0 || _dictionary.isEmpty) return 0;
-    final selectedWords = _dictionary.take(count).toList(growable: false);
-    final effectiveNow = DateTime.now();
-    final learnedDate = SpacedRepetitionScheduler.formatCalendarDate(
-      SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -3),
-    );
-    final yesterdayMidnight =
-        SpacedRepetitionScheduler.nextMidnightAfterDays(effectiveNow, -1);
-    final nowUtc = effectiveNow.toUtc();
-    final lastReviewedUtc = yesterdayMidnight.toUtc();
-
-    final masteredCount =
-        selectedWords.length >= 30 ? 5 : (selectedWords.length >= 3 ? 1 : 0);
-    final stage5Count =
-        selectedWords.length >= 30 ? 5 : (selectedWords.length >= 3 ? 1 : 0);
-    final regularLearningCount =
-        selectedWords.length - masteredCount - stage5Count;
-
-    for (var i = 0; i < selectedWords.length; i++) {
-      final entry = selectedWords[i];
-      final WordLearningStatus status;
-      final int stage;
-      if (i < regularLearningCount) {
-        status = WordLearningStatus.learning;
-        stage = (i % 3) + 1;
-      } else if (i < regularLearningCount + stage5Count) {
-        status = WordLearningStatus.learning;
-        stage = 5;
-      } else {
-        status = WordLearningStatus.mastered;
-        stage = SpacedRepetitionScheduler.masteredStageThreshold;
-      }
-      final progress = WordProgress(
-        wordId: entry.id,
-        stability: SpacedRepetitionScheduler.intervalDaysForStage(stage)
-            .toDouble(),
-        nextReviewAt: yesterdayMidnight,
-        reps: stage,
-        stage: stage,
-        learnedDate: learnedDate,
-        lastReviewedAt: lastReviewedUtc,
-        status: status,
-        isStarred: _notebookIds.contains(entry.id),
-        updatedAt: nowUtc,
-      );
-      _wordProgressById[entry.id] = progress;
-      _wordStatusById[entry.id] = status;
-    }
-
-    return selectedWords.length;
   }
 
   @override
@@ -2639,45 +2585,32 @@ void main() {
     },
   );
 
-  // TODO(v0.4.2): REMOVE_TEMP_REVIEW_SEED
   testWidgets(
-    'Temporary v0.4.1 review seed button generates 30 due review words with 20/5/5 stage distribution and refreshes Home',
+    'After clearing user data, tapping top-left star commits today check-in, refreshes Home & Profile, and subsequent taps replay without duplicates',
     (WidgetTester tester) async {
-      final thirtyWords = List<WordEntry>.generate(
-        30,
-        (index) => WordEntry(
-          id: 500 + index,
-          word: 'word$index',
-          wordLower: 'word$index',
-          phoneticUk: 'wɜːd',
-          phoneticUs: 'wɜːrd',
-          translation: 'n. 测试词 $index',
-          definition: 'test word $index',
-          pos: 'n',
-          collins: 3,
-          oxford: 1,
-          tags: 'cet4',
-          bnc: 1000 + index,
-          frq: 1000 + index,
-          exchange: '',
-          sentences: const [],
-          phrases: const [],
-          synonyms: const [],
-          relWords: const [],
-          remMethod: '',
-          syllableWord: '',
-          distractors: const [],
-        ),
-      );
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'vocab_db_schema_version': 3,
+        'hakimi_user_nickname': '星穹测试员',
+        'hakimi_daily_new_goal': 35,
+        'hakimi_last_unboxing_date': '2026-12-17',
+        'last_checked_in_date': '2026-12-17',
+        'unboxing_ceremony_played_date': '2026-12-17',
+        'lastCheckInDate': '2026-12-17',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await DatabaseHelper.clearUserCachePreferences(prefs);
+      expect(prefs.getString('hakimi_last_unboxing_date'), isNull);
+      expect(prefs.getString('last_checked_in_date'), isNull);
+      expect(prefs.getString('unboxing_ceremony_played_date'), isNull);
+      expect(prefs.getString('lastCheckInDate'), isNull);
+      expect(prefs.getInt('vocab_db_schema_version'), 3);
+      expect(prefs.getString('hakimi_user_nickname'), '星穹测试员');
+      expect(prefs.getInt('hakimi_daily_new_goal'), 35);
 
       final repo = _FakeVocabRepository(
         initiallyCheckedIn: true,
-        initialTotalDays: 2,
-        initialStreakDays: 2,
-        customDictionary: thirtyWords,
-        initialTodayNewCount: 0,
-        initialTodayReviewCount: 0,
-        useDynamicStudyStats: true,
+        initialTotalDays: 6,
+        initialStreakDays: 3,
       );
 
       await tester.pumpWidget(
@@ -2688,20 +2621,16 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 120));
 
-      // Home starts with 0 due reviews.
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('home_review_card')),
-          matching: find.text('0'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('已签 6'), findsOneWidget);
+      expect(find.text('连签 3'), findsOneWidget);
 
+      // Go to Profile, verify temporary review seed button is gone, and clear user data.
       await tester.tap(find.byKey(const Key('nav_tab_2')));
       await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('profile_temp_seed_review_btn')), findsNothing);
 
       await tester.scrollUntilVisible(
-        find.byKey(const Key('profile_temp_seed_review_btn')),
+        find.byKey(const Key('profile_clear_user_data_btn')),
         240,
         scrollable: find.descendant(
           of: find.byKey(const Key('profile_scroll_view')),
@@ -2714,60 +2643,76 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 120));
 
-      expect(find.text('临时测试：生成 30 个待复习词（下版移除）'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('profile_temp_seed_review_btn')));
+      await tester.tap(find.byKey(const Key('profile_clear_user_data_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
+      await tester.tap(find.byKey(const Key('clear_user_data_confirm_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
 
-      expect(
-        find.text('已生成 30 个到期复习词，可返回主页进入复习测试'),
-        findsOneWidget,
-      );
+      expect(repo.clearUserDataCalls, 1);
 
-      // Verify 20 (learning 1..3) + 5 (learning 5) + 5 (mastered 6) distribution.
-      final now = DateTime.now();
-      final expectedLearnedDate = SpacedRepetitionScheduler.formatCalendarDate(
-        SpacedRepetitionScheduler.nextMidnightAfterDays(now, -3),
-      );
-      final expectedNextReviewAt =
-          SpacedRepetitionScheduler.nextMidnightAfterDays(now, -1);
-
-      for (var i = 0; i < 30; i++) {
-        final progress = await repo.getWordProgress(500 + i);
-        expect(progress, isNotNull);
-        expect(progress!.learnedDate, expectedLearnedDate);
-        expect(progress.nextReviewAt, expectedNextReviewAt);
-        if (i < 20) {
-          expect(progress.status, WordLearningStatus.learning);
-          expect(progress.stage, inInclusiveRange(1, 3));
-        } else if (i < 25) {
-          expect(progress.status, WordLearningStatus.learning);
-          expect(progress.stage, 5);
-        } else {
-          expect(progress.status, WordLearningStatus.mastered);
-          expect(progress.stage, 6);
-        }
-      }
-
-      // Queue immediately includes all 30 seeded words.
-      final reviewQueue = await repo.fetchTodayReviewQueue(
-        DatabaseHelper.defaultBookId,
-        100,
-      );
-      expect(reviewQueue.totalDueCount, 30);
-      expect(reviewQueue.items.length, 30);
-
-      // Home review card refreshed to 30.
+      // Return to Home: stats are cleared to 0 and today is unchecked.
       await tester.tap(find.byKey(const Key('nav_tab_0')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('home_review_card')),
-          matching: find.text('30'),
+      expect(find.text('已签 0'), findsOneWidget);
+      expect(find.text('连签 0'), findsOneWidget);
+
+      // Tap top-left Gemini star -> runs ceremony and commits today's check-in.
+      await tester.tap(find.byKey(const Key('home_gemini_replay_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('unboxing_box_tap_target')));
+      await tester.pump(const Duration(milliseconds: 3800));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(repo.checkInCalls, 1);
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
+      expect(find.text('已签 1'), findsOneWidget);
+      expect(find.text('连签 1'), findsOneWidget);
+
+      // Profile stats are also synchronized to 1 streak day & 1 total check-in day.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.scrollUntilVisible(
+        find.text('1 天'),
+        -240,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('profile_scroll_view')),
+          matching: find.byType(Scrollable),
         ),
-        findsOneWidget,
       );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      final profileData = await repo.loadProfileOverview();
+      expect(profileData.userStats.checkedInStreak, 1);
+      expect(profileData.userStats.totalCheckedInDays, 1);
+      expect(find.text('1 天'), findsOneWidget);
+
+      // Return to Home and tap top-left star again -> pure replay without duplicate check-in.
+      await tester.tap(find.byKey(const Key('nav_tab_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      await tester.tap(find.byKey(const Key('home_gemini_replay_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('unboxing_box_tap_target')));
+      await tester.pump(const Duration(milliseconds: 3800));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(repo.checkInCalls, 1);
+      expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
+      expect(find.text('已签 1'), findsOneWidget);
+      expect(find.text('连签 1'), findsOneWidget);
     },
   );
 }
