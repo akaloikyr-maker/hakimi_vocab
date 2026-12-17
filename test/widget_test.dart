@@ -3,6 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:hakimi_vocab/main.dart';
 import 'package:hakimi_vocab/models/user_data_models.dart';
 import 'package:hakimi_vocab/models/vocab_models.dart';
+import 'package:hakimi_vocab/screens/books_screen.dart';
+import 'package:hakimi_vocab/screens/profile_screen.dart';
+import 'package:hakimi_vocab/screens/word_detail_screen.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
@@ -30,6 +33,30 @@ class _FakeVocabRepository implements VocabRepository {
     }
     _books = const [
       VocabBook(
+        id: 'pep_3a',
+        name: '小学人教三上词汇',
+        category: 'primary',
+        description: '人教版三年级上册基础词汇',
+        wordCount: 320,
+        sortOrder: 10,
+      ),
+      VocabBook(
+        id: 'zk',
+        name: '中考核心词汇',
+        category: 'middle',
+        description: '初中中考核心大纲词汇',
+        wordCount: 1600,
+        sortOrder: 20,
+      ),
+      VocabBook(
+        id: 'gk',
+        name: '高考核心词汇',
+        category: 'high',
+        description: '高中高考大纲词汇',
+        wordCount: 3500,
+        sortOrder: 30,
+      ),
+      VocabBook(
         id: DatabaseHelper.defaultBookId,
         name: '大学英语四六级核心词汇',
         category: 'college',
@@ -54,6 +81,57 @@ class _FakeVocabRepository implements VocabRepository {
         sortOrder: 80,
       ),
     ];
+
+    _bookProgressById = {
+      'pep_3a': const BookProgressStats(
+        bookId: 'pep_3a',
+        totalWords: 320,
+        unlearnedCount: 320,
+        learningCount: 0,
+        masteredCount: 0,
+        slashedCount: 0,
+      ),
+      'zk': const BookProgressStats(
+        bookId: 'zk',
+        totalWords: 1600,
+        unlearnedCount: 1300,
+        learningCount: 100,
+        masteredCount: 200,
+        slashedCount: 0,
+      ),
+      'gk': const BookProgressStats(
+        bookId: 'gk',
+        totalWords: 3500,
+        unlearnedCount: 3450,
+        learningCount: 20,
+        masteredCount: 30,
+        slashedCount: 0,
+      ),
+      DatabaseHelper.defaultBookId: const BookProgressStats(
+        bookId: DatabaseHelper.defaultBookId,
+        totalWords: 4896,
+        unlearnedCount: 4768,
+        learningCount: 16,
+        masteredCount: 112,
+        slashedCount: 0,
+      ),
+      'ky': const BookProgressStats(
+        bookId: 'ky',
+        totalWords: 4801,
+        unlearnedCount: 4551,
+        learningCount: 50,
+        masteredCount: 200,
+        slashedCount: 0,
+      ),
+      'ielts': const BookProgressStats(
+        bookId: 'ielts',
+        totalWords: 5040,
+        unlearnedCount: 5040,
+        learningCount: 0,
+        masteredCount: 0,
+        slashedCount: 0,
+      ),
+    };
 
     _dictionary = const [
       WordEntry(
@@ -91,35 +169,90 @@ class _FakeVocabRepository implements VocabRepository {
         phoneticUk: 'əˈbændən',
         phoneticUs: 'əˈbændən',
         translation: 'v. 放弃；抛弃\nn. 放任',
-        definition: 'give up completely',
+        definition: 'give up completely; cease to support or look after',
         pos: 'v/n',
         collins: 4,
         oxford: 1,
-        tags: 'cet4 cet6 ky',
+        tags: 'cet4 cet6 ky ielts',
         bnc: 2100,
         frq: 1900,
-        exchange: '',
+        exchange: 'd:abandoned/p:abandoned/i:abandoning/3:abandons',
+        sentences: [
+          WordSentence(
+            en: 'They had to abandon the sinking ship.',
+            cn: '他们不得不弃船逃生。',
+            source: 'CET-4',
+          ),
+          WordSentence(
+            en: 'Never abandon hope even in the darkest night.',
+            cn: '',
+            source: '2022年考研真题',
+          ),
+        ],
+        phrases: [
+          WordPhrase(en: 'abandon oneself to', cn: '沉溺于；纵情于'),
+          WordPhrase(en: 'with abandon', cn: '放纵地；无拘无束地'),
+        ],
+        synonyms: [
+          WordSynonymGroup(
+            pos: 'v.',
+            tran: '抛弃；放弃',
+            words: ['desert', 'forsake'],
+          ),
+        ],
+        relWords: [
+          WordRelGroup(
+            pos: 'adj.',
+            words: [
+              WordRelItem(word: 'abandoned', tran: '被遗弃的；放纵的'),
+            ],
+          ),
+        ],
+        remMethod: 'a（加强）+ bandon（控制）→ 不再控制 → 放弃，放任',
+        syllableWord: 'a·ban·don',
+        distractors: [],
+      ),
+      WordEntry(
+        id: 103,
+        word: 'desert',
+        wordLower: 'desert',
+        phoneticUk: 'ˈdezət',
+        phoneticUs: 'ˈdezərt',
+        translation: 'v. 抛弃；离弃\nn. 沙漠',
+        definition: 'abandon someone in a disloyal way',
+        pos: 'v/n',
+        collins: 4,
+        oxford: 1,
+        tags: 'gk cet4',
+        bnc: 2800,
+        frq: 2600,
+        exchange: 'p:deserted/d:deserted/s:deserts',
         sentences: [],
         phrases: [],
         synonyms: [],
         relWords: [],
         remMethod: '',
-        syllableWord: 'a·ban·don',
+        syllableWord: 'des·ert',
         distractors: [],
       ),
     ];
   }
 
   late final List<VocabBook> _books;
+  late final Map<String, BookProgressStats> _bookProgressById;
   late final List<WordEntry> _dictionary;
 
   String _selectedBookId = DatabaseHelper.defaultBookId;
-  int _dailyNewGoal = 20;
+  String _nickname = UserPreferences.defaultNickname;
+  int _dailyNewGoal = UserPreferences.defaultDailyNewGoal;
+  int _dailyReviewCap = UserPreferences.defaultDailyReviewCap;
+  BookSortMode _bookSortMode = UserPreferences.defaultBookSortMode;
   bool _checkedInToday;
   int _totalCheckedInDays;
   int _streakDays;
   int checkInCalls = 0;
   final Set<int> _notebookIds = <int>{};
+  final Map<int, WordLearningStatus> _wordStatusById = <int, WordLearningStatus>{};
   final List<UserPlan> _plans = <UserPlan>[];
   int _nextPlanId = 1;
 
@@ -156,18 +289,22 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<HomeDashboardData> loadHomeDashboard() async {
     final book = _activeBook;
+    final progress = _bookProgressById[book.id] ??
+        BookProgressStats(
+          bookId: book.id,
+          totalWords: book.wordCount,
+          unlearnedCount: book.wordCount - 128,
+          learningCount: 16,
+          masteredCount: 112,
+          slashedCount: 0,
+        );
     return HomeDashboardData(
       currentBook: book,
-      bookProgress: BookProgressStats(
-        bookId: book.id,
-        totalWords: book.wordCount,
-        unlearnedCount: book.wordCount - 128,
-        learningCount: 16,
-        masteredCount: 112,
-        slashedCount: 0,
-      ),
+      bookProgress: progress,
       dueReviewCount: 12,
       dailyNewGoal: _dailyNewGoal,
+      dailyReviewCap: _dailyReviewCap,
+      nickname: _nickname,
       todayLog: DailyLog(
         dateStr: '2026-12-16',
         checkedIn: _checkedInToday,
@@ -209,6 +346,11 @@ class _FakeVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<Map<String, BookProgressStats>> getAllBookProgressStats() async {
+    return Map<String, BookProgressStats>.unmodifiable(_bookProgressById);
+  }
+
+  @override
   Future<String> getSelectedBookId() async => _selectedBookId;
 
   @override
@@ -217,8 +359,46 @@ class _FakeVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<UserPreferences> getUserPreferences() async {
+    return UserPreferences(
+      nickname: _nickname,
+      dailyNewGoal: _dailyNewGoal,
+      dailyReviewCap: _dailyReviewCap,
+      bookSortMode: _bookSortMode,
+    );
+  }
+
+  @override
+  Future<void> updateNickname(String nickname) async {
+    final trimmed = nickname.trim();
+    _nickname = trimmed.isEmpty ? UserPreferences.defaultNickname : trimmed;
+  }
+
+  @override
   Future<void> updateDailyNewGoal(int goal) async {
-    _dailyNewGoal = goal;
+    _dailyNewGoal = goal.clamp(5, 500);
+  }
+
+  @override
+  Future<void> updateDailyReviewCap(int cap) async {
+    _dailyReviewCap = cap.clamp(40, 1000);
+  }
+
+  @override
+  Future<void> updateStudyPlanGoals({
+    required int dailyNewGoal,
+    required int dailyReviewCap,
+  }) async {
+    _dailyNewGoal = dailyNewGoal.clamp(5, 500);
+    _dailyReviewCap = dailyReviewCap.clamp(40, 1000);
+  }
+
+  @override
+  Future<BookSortMode> getBookSortMode() async => _bookSortMode;
+
+  @override
+  Future<void> updateBookSortMode(BookSortMode mode) async {
+    _bookSortMode = mode;
   }
 
   @override
@@ -233,6 +413,39 @@ class _FakeVocabRepository implements VocabRepository {
         )
         .take(limit)
         .toList(growable: false);
+  }
+
+  @override
+  Future<WordEntry?> getWordById(int wordId) async {
+    for (final entry in _dictionary) {
+      if (entry.id == wordId) return entry;
+    }
+    return null;
+  }
+
+  @override
+  Future<WordEntry?> getWordByText(String word) async {
+    final normalized = word.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    for (final entry in _dictionary) {
+      if (entry.wordLower == normalized) return entry;
+    }
+    return null;
+  }
+
+  @override
+  Future<WordProgress?> getWordProgress(int wordId) async {
+    final isStarred = _notebookIds.contains(wordId);
+    final status = _wordStatusById[wordId] ?? WordLearningStatus.unlearned;
+    if (!isStarred && status == WordLearningStatus.unlearned) {
+      return null;
+    }
+    return WordProgress(
+      wordId: wordId,
+      status: status,
+      isStarred: isStarred,
+      updatedAt: DateTime.utc(2026, 12, 17),
+    );
   }
 
   @override
@@ -251,7 +464,11 @@ class _FakeVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<bool> toggleStar(WordEntry entry) => toggleNotebookWord(entry);
+
+  @override
   Future<ProfileOverviewData> loadProfileOverview() async {
+    final activeBook = _activeBook;
     return ProfileOverviewData(
       userStats: UserStudyStats(
         checkedInStreak: _streakDays,
@@ -262,15 +479,18 @@ class _FakeVocabRepository implements VocabRepository {
         notebookCount: _notebookIds.length,
       ),
       metadata: const VocabMetadata(
-        schemaVersion: 2,
-        builtAt: '2026-12-16',
+        schemaVersion: 3,
+        builtAt: '2026-12-17',
         totalWords: 19509,
         totalBooks: 17,
         sources: 'ECDICT',
         raw: {},
       ),
-      currentBook: _activeBook,
+      currentBook: activeBook,
+      currentBookProgress: _bookProgressById[activeBook.id],
+      nickname: _nickname,
       dailyNewGoal: _dailyNewGoal,
+      dailyReviewCap: _dailyReviewCap,
       completedPlanCount: _sortedCompletedPlans.length,
     );
   }
@@ -841,6 +1061,374 @@ void main() {
 
       expect(committed, 1);
       expect(completed, 1);
+    },
+  );
+
+  testWidgets(
+    'Profile supports v3 schema display, editable nickname, and dual-wheel study plan with live finish date & review cap warning',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 5,
+        initialStreakDays: 3,
+      );
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Switch to Profile tab.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('Hakimi 学习者'), findsOneWidget);
+      expect(find.text('v3 · 双库分离'), findsOneWidget);
+      expect(find.text('30 词'), findsOneWidget);
+      expect(find.text('100 词'), findsOneWidget);
+
+      // Edit nickname via dark dialog.
+      await tester.tap(find.byKey(const Key('profile_edit_nickname_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.enterText(
+        find.byKey(const Key('nickname_editor_input')),
+        '星穹学霸',
+      );
+      await tester.tap(find.byKey(const Key('nickname_editor_save_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('星穹学霸'), findsOneWidget);
+
+      // Open dual-wheel study plan bottom sheet.
+      await tester.drag(
+        find.byKey(const Key('profile_scroll_view')),
+        const Offset(0, -220),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('profile_study_plan_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('study_plan_tab_new')), findsOneWidget);
+      expect(find.byKey(const Key('study_plan_tab_review')), findsOneWidget);
+      expect(
+        find.byKey(const Key('study_plan_sheet_finish_date')),
+        findsOneWidget,
+      );
+
+      // Switch to Review Cap tab and confirm helper works cleanly.
+      await tester.tap(find.byKey(const Key('study_plan_tab_review')));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('study_plan_confirm_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final estimate = formatEstimatedFinishDate(
+        remainingUnlearned: 300,
+        dailyNewGoal: 30,
+        now: DateTime(2026, 12, 17),
+      );
+      expect(estimate, '2026年12月27日 学完');
+    },
+  );
+
+  testWidgets(
+    'Books screen persists 4 sort modes and always pins active book at index 0',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 3,
+        initialStreakDays: 3,
+      );
+      final books = await repo.getAllBooks();
+      final progress = await repo.getAllBookProgressStats();
+
+      // Verify sortVocabBooks across all 4 modes while active book is 'zk' (middle).
+      final highToLow = sortVocabBooks(
+        books: books,
+        selectedBookId: 'zk',
+        sortMode: BookSortMode.highToLow,
+        progressByBookId: progress,
+      );
+      expect(highToLow.first.id, 'zk');
+      expect(highToLow[1].id, DatabaseHelper.defaultBookId);
+      expect(highToLow.last.id, 'pep_3a');
+
+      final lowToHigh = sortVocabBooks(
+        books: books,
+        selectedBookId: 'ielts',
+        sortMode: BookSortMode.lowToHigh,
+        progressByBookId: progress,
+      );
+      expect(lowToHigh.first.id, 'ielts');
+      expect(lowToHigh[1].id, 'pep_3a');
+
+      final byWordCount = sortVocabBooks(
+        books: books,
+        selectedBookId: 'pep_3a',
+        sortMode: BookSortMode.wordCountDesc,
+        progressByBookId: progress,
+      );
+      expect(byWordCount.first.id, 'pep_3a');
+      expect(byWordCount[1].id, 'ielts');
+
+      final byProgress = sortVocabBooks(
+        books: books,
+        selectedBookId: 'pep_3a',
+        sortMode: BookSortMode.progressDesc,
+        progressByBookId: progress,
+      );
+      expect(byProgress.first.id, 'pep_3a');
+      expect(byProgress[1].id, 'zk');
+      expect(byProgress[2].id, 'ky');
+
+      // Verify UI sort switching persists via repository.
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      await tester.tap(find.byKey(const Key('nav_tab_1')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('当前在学'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('book_sort_word_count_desc')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(await repo.getBookSortMode(), BookSortMode.wordCountDesc);
+    },
+  );
+
+  testWidgets(
+    'WordDetailScreen renders full v3 fields, hides empty blocks, parses malformed JSON safely, toggles star, and navigates synonyms',
+    (WidgetTester tester) async {
+      // Verify safe fallback parsing for null & malformed JSON in WordEntry.fromMap.
+      final malformedEntry = WordEntry.fromMap({
+        'id': 999,
+        'word': 'resilient',
+        'word_lower': null,
+        'phonetic_uk': null,
+        'phonetic_us': 'rɪˈzɪliənt',
+        'translation': 'adj. 有韧性的',
+        'definition': null,
+        'tags': 'ielts gre',
+        'exchange': 'invalid/r:more resilient/1:p',
+        'rem_method': null,
+        'phrases_json': '{not_valid_json',
+        'synonyms_json': '[123, "bad"]',
+        'rel_words_json': null,
+        'sentences_json': 'not-a-list',
+      });
+      expect(malformedEntry.wordLower, 'resilient');
+      expect(malformedEntry.phrases, isEmpty);
+      expect(malformedEntry.synonyms, isEmpty);
+      expect(malformedEntry.relWords, isEmpty);
+      expect(malformedEntry.sentences, isEmpty);
+      expect(malformedEntry.displayTagLabels, ['雅思', 'GRE']);
+      expect(malformedEntry.exchangeItems.length, 1);
+      expect(malformedEntry.exchangeItems.first.label, '比较级');
+
+      final repo = _FakeVocabRepository(initiallyCheckedIn: true);
+      repo._wordStatusById[102] = WordLearningStatus.learning;
+      final abandon = (await repo.getWordByText('abandon'))!;
+
+      var starChangedNotifications = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakimiTheme.darkTheme,
+          home: WordDetailScreen(
+            entry: abandon,
+            repository: repo,
+            onSpeak: (_, {String language = 'en-US'}) async {},
+            onStarChanged: () => starChangedNotifications++,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Section 1: Headword, syllable, phonetics, exam tags, learning status badge.
+      expect(find.byKey(const Key('word_detail_headword')), findsOneWidget);
+      expect(find.text('abandon'), findsOneWidget);
+      expect(find.text('a·ban·don'), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_phonetic_uk')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_phonetic_us')), findsOneWidget);
+      expect(find.text('四级'), findsOneWidget);
+      expect(find.text('六级'), findsOneWidget);
+      expect(find.text('考研'), findsOneWidget);
+      expect(find.text('雅思'), findsOneWidget);
+      expect(find.text('学习中'), findsOneWidget);
+
+      // Section 2: Core translation, English definition, and parsed exchange forms.
+      expect(find.textContaining('放弃；抛弃'), findsOneWidget);
+      expect(find.textContaining('give up completely'), findsOneWidget);
+      expect(find.text('过去式'), findsOneWidget);
+      expect(find.text('过去分词'), findsOneWidget);
+      expect(find.text('现在分词'), findsOneWidget);
+      expect(find.text('第三人称单数'), findsOneWidget);
+      expect(find.text('abandoning'), findsOneWidget);
+      expect(find.text('abandons'), findsOneWidget);
+
+      // Toggle star button -> writes to repository & updates UI state.
+      expect(find.text('生词本'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('word_detail_star_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('已收藏'), findsOneWidget);
+      expect(starChangedNotifications, 1);
+      expect(await repo.getNotebookWordIds([102]), contains(102));
+
+      // Scroll to verify rem_method, phrases, synonyms, rel_words, and sentences.
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_rem_method_card')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('word_detail_rem_method_card')), findsOneWidget);
+      expect(find.textContaining('不再控制'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_phrases_card')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('word_detail_phrases_card')), findsOneWidget);
+      expect(find.text('abandon oneself to'), findsOneWidget);
+      expect(find.text('沉溺于；纵情于'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_synonyms_card')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('word_detail_synonyms_card')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_rel_words_card')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_synonym_desert')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_rel_abandoned')), findsOneWidget);
+
+      // Tapping an absent word shows a gentle toast without crashing.
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_synonym_forsake')),
+      );
+      await tester.tap(find.byKey(const Key('word_detail_synonym_forsake')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('本地词库暂未收录「forsake」'), findsOneWidget);
+
+      // Scroll further to check bilingual & English-only real-exam sentences.
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_sentences_card')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('word_detail_sentences_card')), findsOneWidget);
+      expect(
+        find.text('They had to abandon the sinking ship.'),
+        findsOneWidget,
+      );
+      expect(find.text('他们不得不弃船逃生。'), findsOneWidget);
+      expect(
+        find.text('Never abandon hope even in the darkest night.'),
+        findsOneWidget,
+      );
+      expect(find.text('2022年考研真题'), findsOneWidget);
+
+      // Ensure 'desert' synonym is visible and tap -> navigates to desert detail page,
+      // where empty sections (rem_method, phrases, synonyms, rel_words, sentences) are hidden.
+      await tester.ensureVisible(
+        find.byKey(const Key('word_detail_synonym_desert')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('word_detail_synonym_desert')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('desert'), findsOneWidget);
+      expect(find.text('des·ert'), findsOneWidget);
+      expect(find.text('高考'), findsOneWidget);
+      expect(find.text('未学习'), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_rem_method_card')), findsNothing);
+      expect(find.byKey(const Key('word_detail_phrases_card')), findsNothing);
+      expect(find.byKey(const Key('word_detail_synonyms_card')), findsNothing);
+      expect(find.byKey(const Key('word_detail_rel_words_card')), findsNothing);
+      expect(find.byKey(const Key('word_detail_sentences_card')), findsNothing);
+
+      // Pop back to abandon detail page.
+      await tester.tap(find.byKey(const Key('word_detail_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('abandon'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Offline dictionary taps navigate to WordDetailScreen, preserve query on back, and sync notebook count to Profile',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 4,
+        initialStreakDays: 2,
+      );
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Pull down to open OfflineDictSheet and search for 'aban'.
+      await tester.drag(
+        find.byKey(const Key('home_pull_down_area')),
+        const Offset(0, 140),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.enterText(
+        find.byKey(const Key('offline_dict_search_input')),
+        'aban',
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('dict_result_102')), findsOneWidget);
+
+      // Tap result card -> opens WordDetailScreen.
+      await tester.tap(find.byKey(const Key('dict_result_102')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('单词详情'), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_headword')), findsOneWidget);
+
+      // Toggle star via top AppBar star button.
+      await tester.tap(find.byKey(const Key('word_detail_appbar_star_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(await repo.getNotebookWordIds([102]), contains(102));
+
+      // Pop back to OfflineDictSheet -> search query and result list remain intact.
+      await tester.tap(find.byKey(const Key('word_detail_back_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('离线秒查词典'), findsOneWidget);
+      final inputField = tester.widget<TextField>(
+        find.byKey(const Key('offline_dict_search_input')),
+      );
+      expect(inputField.controller?.text, 'aban');
+      expect(find.byKey(const Key('dict_result_102')), findsOneWidget);
+
+      // Close OfflineDictSheet and switch to Profile tab -> notebook count synced to 1.
+      await tester.tap(find.byKey(const Key('offline_dict_close_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('生词本收藏'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
     },
   );
 }

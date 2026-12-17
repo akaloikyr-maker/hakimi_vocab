@@ -258,8 +258,13 @@ class BookProgressStats {
 
   int get completedCount => masteredCount + slashedCount;
 
+  int get learnedCount => learningCount + masteredCount + slashedCount;
+
   double get progressRatio =>
       totalWords == 0 ? 0.0 : completedCount / totalWords;
+
+  double get learnedRatio =>
+      totalWords == 0 ? 0.0 : learnedCount / totalWords;
 }
 
 /// Result returned when checking in for the current day.
@@ -399,4 +404,62 @@ class UserPlan {
         'created_at': createdAt.toUtc().toIso8601String(),
         'completed_at': completedAt?.toUtc().toIso8601String(),
       };
+}
+
+/// Persisted sorting mode for the wordbooks screen.
+enum BookSortMode {
+  highToLow('high_to_low', '高阶优先'),
+  lowToHigh('low_to_high', '低阶优先'),
+  wordCountDesc('word_count_desc', '词量从多到少'),
+  progressDesc('progress_desc', '学习进度优先');
+
+  const BookSortMode(this.storageKey, this.label);
+
+  final String storageKey;
+  final String label;
+
+  static BookSortMode fromStorageKey(String? raw) {
+    return switch (raw) {
+      'low_to_high' => BookSortMode.lowToHigh,
+      'word_count_desc' => BookSortMode.wordCountDesc,
+      'progress_desc' => BookSortMode.progressDesc,
+      'high_to_low' => BookSortMode.highToLow,
+      _ => BookSortMode.highToLow,
+    };
+  }
+}
+
+/// Unified persisted user preferences shared across Home, Books, Profile,
+/// and the upcoming study engine.
+class UserPreferences {
+  const UserPreferences({
+    this.nickname = defaultNickname,
+    this.dailyNewGoal = defaultDailyNewGoal,
+    this.dailyReviewCap = defaultDailyReviewCap,
+    this.bookSortMode = defaultBookSortMode,
+  });
+
+  static const String defaultNickname = 'Hakimi 学习者';
+  static const int defaultDailyNewGoal = 30;
+  static const int defaultDailyReviewCap = 100;
+  static const BookSortMode defaultBookSortMode = BookSortMode.highToLow;
+
+  final String nickname;
+  final int dailyNewGoal;
+  final int dailyReviewCap;
+  final BookSortMode bookSortMode;
+
+  UserPreferences copyWith({
+    String? nickname,
+    int? dailyNewGoal,
+    int? dailyReviewCap,
+    BookSortMode? bookSortMode,
+  }) {
+    return UserPreferences(
+      nickname: nickname ?? this.nickname,
+      dailyNewGoal: dailyNewGoal ?? this.dailyNewGoal,
+      dailyReviewCap: dailyReviewCap ?? this.dailyReviewCap,
+      bookSortMode: bookSortMode ?? this.bookSortMode,
+    );
+  }
 }

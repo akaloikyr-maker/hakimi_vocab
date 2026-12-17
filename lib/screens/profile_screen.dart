@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/vocab_repository.dart';
@@ -5,9 +6,27 @@ import '../theme/app_theme.dart';
 import '../widgets/hakimi_mascot.dart';
 import 'plan_history_screen.dart';
 
-/// Minimalist profile overview screen displaying check-in streaks, word mastery
-/// statistics, offline dictionary metadata, daily new-word goal selector, and
-/// reserved extension slots for upcoming stages.
+/// Computes the estimated completion date label for the active wordbook
+/// based on [remainingUnlearned] words and [dailyNewGoal] words per day.
+String formatEstimatedFinishDate({
+  required int remainingUnlearned,
+  required int dailyNewGoal,
+  DateTime? now,
+}) {
+  if (remainingUnlearned <= 0) {
+    return '当前词书已学完';
+  }
+  final safeDaily = dailyNewGoal <= 0 ? 1 : dailyNewGoal;
+  final daysNeeded = (remainingUnlearned / safeDaily).ceil();
+  final base = now ?? DateTime.now();
+  final today = DateTime(base.year, base.month, base.day);
+  final finishDate = today.add(Duration(days: daysNeeded));
+  return '${finishDate.year}年${finishDate.month}月${finishDate.day}日 学完';
+}
+
+/// Minimalist profile overview screen displaying editable user identity,
+/// check-in streaks, word mastery statistics, dual-wheel study plan card,
+/// offline dictionary metadata, and reserved extension slots.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
     super.key,
@@ -25,8 +44,6 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  static const List<int> _goalPresets = [10, 20, 30, 50];
-
   ProfileOverviewData? _overview;
   bool _loading = true;
 
@@ -61,8 +78,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _selectDailyGoal(int goal) async {
-    await widget.repository.updateDailyNewGoal(goal);
+  Future<void> _openNicknameEditor(String currentNickname) async {
+    final updated = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _NicknameEditorDialog(initialNickname: currentNickname),
+    );
+    if (updated == null || !mounted) return;
+    final trimmed = updated.trim();
+    if (trimmed.isEmpty || trimmed == currentNickname) return;
+
+    await widget.repository.updateNickname(trimmed);
+    if (!mounted) return;
+    await _loadOverview(silent: true);
+    widget.onGoalUpdated();
+  }
+
+  Future<void> _openStudyPlanSheet(ProfileOverviewData data) async {
+    final result = await showModalBottomSheet<
+        ({int dailyNewGoal, int dailyReviewCap})>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _StudyPlanPickerSheet(
+        initialDailyNewGoal: data.dailyNewGoal,
+        initialDailyReviewCap: data.dailyReviewCap,
+        remainingUnlearned: data.remainingUnlearnedInCurrentBook,
+        currentBookName: data.currentBook?.name,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    await widget.repository.updateStudyPlanGoals(
+      dailyNewGoal: result.dailyNewGoal,
+      dailyReviewCap: result.dailyReviewCap,
+    );
+    if (!mounted) return;
     await _loadOverview(silent: true);
     widget.onGoalUpdated();
   }
@@ -106,9 +158,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     final stats = data.userStats;
     final meta = data.metadata;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final remainingUnlearned = data.remainingUnlearnedInCurrentBook;
+    final estimatedFinishText = formatEstimatedFinishDate(
+      remainingUnlearned: remainingUnlearned,
+      dailyNewGoal: data.dailyNewGoal,
+    );
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 124),
+      key: const Key('profile_scroll_view'),
+      padding: EdgeInsets.fromLTRB(20, 14, 20, 156 + bottomInset),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
@@ -142,13 +201,53 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Hakimi 学习者',
-                            style: TextStyle(
-                              color: HakimiColors.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  data.nickname,
+                                  key: const Key('profile_nickname_text'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: HakimiColors.textPrimary,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  key: const Key('profile_edit_nickname_btn'),
+                                  onTap: () =>
+                                      _openNicknameEditor(data.nickname),
+                                  borderRadius: BorderRadius.circular(99),
+                                  child: Tooltip(
+                                    message: '编辑昵称',
+                                    child: Container(
+                                      padding: const EdgeInsets.all(5),
+                                      decoration: BoxDecoration(
+                                        color: HakimiColors.primaryPurple
+                                            .withValues(alpha: 0.14),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: HakimiColors.softLavender
+                                              .withValues(alpha: 0.28),
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: const Icon(
+                                        Icons.edit_rounded,
+                                        size: 13,
+                                        color: HakimiColors.softLavender,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 5),
                           Text(
@@ -165,6 +264,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
@@ -321,65 +421,113 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              // Daily new-word target setting.
+              // Clickable Study Plan card opening dual-wheel bottom sheet.
               StarryGlassCard(
+                key: const Key('profile_study_plan_card'),
+                highlighted: true,
                 padding: const EdgeInsets.all(18),
                 borderRadius: 22,
+                onTap: () => _openStudyPlanSheet(data),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
+                    Row(
                       children: [
-                        Text(
-                          '每日新词目标',
+                        const Text(
+                          '学习计划',
                           style: TextStyle(
                             color: HakimiColors.textPrimary,
                             fontSize: 14.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        Spacer(),
-                        Text(
-                          '实时同步主页',
+                        const Spacer(),
+                        const Text(
+                          '点击调整',
                           style: TextStyle(
                             color: HakimiColors.textMuted,
                             fontSize: 11.5,
                           ),
                         ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 12,
+                          color:
+                              HakimiColors.softLavender.withValues(alpha: 0.72),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _StudyPlanMetricTile(
+                            key: const Key('profile_daily_new_tile'),
+                            label: '每日新学',
+                            valueText: '${data.dailyNewGoal} 词',
+                            accent: HakimiColors.softLavender,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _StudyPlanMetricTile(
+                            key: const Key('profile_daily_review_tile'),
+                            label: '每日复习上限',
+                            valueText: '${data.dailyReviewCap} 词',
+                            accent: HakimiColors.starCyan,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: _goalPresets.map((preset) {
-                        final selected = data.dailyNewGoal == preset;
-                        return ChoiceChip(
-                          label: Text('$preset 词 / 天'),
-                          selected: selected,
-                          showCheckmark: false,
-                          onSelected: (_) => _selectDailyGoal(preset),
-                          labelStyle: TextStyle(
-                            color: selected
-                                ? HakimiColors.textPrimary
-                                : HakimiColors.textSecondary,
-                            fontSize: 12.5,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w400,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: HakimiColors.bgDeep.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: HakimiColors.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.event_available_rounded,
+                            size: 15,
+                            color: HakimiColors.starGold.withValues(alpha: 0.9),
                           ),
-                          backgroundColor: HakimiColors.bgDeep,
-                          selectedColor: HakimiColors.primaryPurple
-                              .withValues(alpha: 0.25),
-                          side: BorderSide(
-                            color: selected
-                                ? HakimiColors.borderHighlight
-                                : HakimiColors.borderSubtle,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              remainingUnlearned > 0
+                                  ? '预计 $estimatedFinishText'
+                                  : estimatedFinishText,
+                              key: const Key('profile_estimated_finish_date'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: HakimiColors.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                           ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        );
-                      }).toList(growable: false),
+                          if (remainingUnlearned > 0) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              '剩余 $remainingUnlearned 词',
+                              style: const TextStyle(
+                                color: HakimiColors.textMuted,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -421,6 +569,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 16),
               // Reserved extension slots for subsequent stages.
               StarryGlassCard(
+                key: const Key('profile_reserved_slots_card'),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
                   vertical: 8,
@@ -451,6 +600,1085 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _StudyPlanMetricTile extends StatelessWidget {
+  const _StudyPlanMetricTile({
+    super.key,
+    required this.label,
+    required this.valueText,
+    required this.accent,
+  });
+
+  final String label;
+  final String valueText;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: HakimiColors.bgDeep.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: HakimiColors.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: HakimiColors.textMuted,
+              fontSize: 11.5,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            valueText,
+            style: TextStyle(
+              color: accent,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NicknameEditorDialog extends StatefulWidget {
+  const _NicknameEditorDialog({required this.initialNickname});
+
+  final String initialNickname;
+
+  @override
+  State<_NicknameEditorDialog> createState() => _NicknameEditorDialogState();
+}
+
+class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialNickname);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final trimmed = _controller.text.trim();
+    if (trimmed.isEmpty) {
+      setState(() => _errorText = '昵称不能为空');
+      return;
+    }
+    Navigator.of(context).pop(trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: HakimiColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: HakimiColors.borderHighlight),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.52),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              '修改昵称',
+              style: TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('nickname_editor_input'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 20,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+              style: const TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 14.5,
+              ),
+              decoration: InputDecoration(
+                hintText: '输入你的星穹昵称',
+                hintStyle: const TextStyle(color: HakimiColors.textMuted),
+                errorText: _errorText,
+                filled: true,
+                fillColor: HakimiColors.bgDeep,
+                counterStyle: const TextStyle(
+                  color: HakimiColors.textMuted,
+                  fontSize: 11,
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide:
+                      const BorderSide(color: HakimiColors.primaryPurple),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HakimiColors.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('nickname_editor_save_btn'),
+                  onPressed: _submit,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.primaryPurple,
+                    foregroundColor: const Color(0xFF120C29),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '保存',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomNumberDialog extends StatefulWidget {
+  const _CustomNumberDialog({
+    required this.title,
+    required this.subtitle,
+    required this.min,
+    required this.max,
+    this.initialValue,
+  });
+
+  final String title;
+  final String subtitle;
+  final int min;
+  final int max;
+  final int? initialValue;
+
+  @override
+  State<_CustomNumberDialog> createState() => _CustomNumberDialogState();
+}
+
+class _CustomNumberDialogState extends State<_CustomNumberDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: widget.initialValue != null ? '${widget.initialValue}' : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final parsed = int.tryParse(_controller.text.trim());
+    if (parsed == null || parsed < widget.min || parsed > widget.max) {
+      setState(() {
+        _errorText = '请输入 ${widget.min} ~ ${widget.max} 之间的正整数';
+      });
+      return;
+    }
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: HakimiColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: HakimiColors.borderHighlight),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.52),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.title,
+              style: const TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              widget.subtitle,
+              style: const TextStyle(
+                color: HakimiColors.textSecondary,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('study_plan_custom_number_input'),
+              controller: _controller,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+              style: const TextStyle(
+                color: HakimiColors.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+              decoration: InputDecoration(
+                hintText: '${widget.min} ~ ${widget.max}',
+                hintStyle: const TextStyle(color: HakimiColors.textMuted),
+                suffixText: '词 / 天',
+                suffixStyle: const TextStyle(
+                  color: HakimiColors.textMuted,
+                  fontSize: 12.5,
+                ),
+                errorText: _errorText,
+                filled: true,
+                fillColor: HakimiColors.bgDeep,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide:
+                      const BorderSide(color: HakimiColors.primaryPurple),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HakimiColors.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('study_plan_custom_number_save_btn'),
+                  onPressed: _submit,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.primaryPurple,
+                    foregroundColor: const Color(0xFF120C29),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '确定',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StudyPlanPickerSheet extends StatefulWidget {
+  const _StudyPlanPickerSheet({
+    required this.initialDailyNewGoal,
+    required this.initialDailyReviewCap,
+    required this.remainingUnlearned,
+    this.currentBookName,
+  });
+
+  final int initialDailyNewGoal;
+  final int initialDailyReviewCap;
+  final int remainingUnlearned;
+  final String? currentBookName;
+
+  @override
+  State<_StudyPlanPickerSheet> createState() => _StudyPlanPickerSheetState();
+}
+
+class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
+  static final List<int> _newPresets = List<int>.generate(
+    20,
+    (index) => (index + 1) * 5,
+  );
+  static final List<int> _reviewPresets = List<int>.generate(
+    14,
+    (index) => 40 + index * 20,
+  );
+
+  static int get _customNewIndex => _newPresets.length; // 20
+  static int get _customReviewIndex => _reviewPresets.length; // 14
+
+  late final FixedExtentScrollController _newController;
+  late final FixedExtentScrollController _reviewController;
+
+  int _activeTab = 0;
+  late int _newIndex;
+  late int _reviewIndex;
+  int? _customNewGoal;
+  int? _customReviewCap;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialDailyNewGoal > 100) {
+      _newIndex = _customNewIndex;
+      _customNewGoal = widget.initialDailyNewGoal.clamp(101, 500);
+    } else {
+      final presetIdx = _newPresets.indexOf(widget.initialDailyNewGoal);
+      if (presetIdx != -1) {
+        _newIndex = presetIdx;
+      } else {
+        _newIndex =
+            ((widget.initialDailyNewGoal / 5).round() - 1).clamp(0, 19);
+      }
+    }
+
+    if (widget.initialDailyReviewCap > 300) {
+      _reviewIndex = _customReviewIndex;
+      _customReviewCap = widget.initialDailyReviewCap.clamp(301, 1000);
+    } else {
+      final presetIdx = _reviewPresets.indexOf(widget.initialDailyReviewCap);
+      if (presetIdx != -1) {
+        _reviewIndex = presetIdx;
+      } else {
+        _reviewIndex =
+            (((widget.initialDailyReviewCap - 40) / 20).round()).clamp(0, 13);
+      }
+    }
+
+    _newController = FixedExtentScrollController(initialItem: _newIndex);
+    _reviewController = FixedExtentScrollController(initialItem: _reviewIndex);
+  }
+
+  @override
+  void dispose() {
+    _newController.dispose();
+    _reviewController.dispose();
+    super.dispose();
+  }
+
+  int get _effectiveNewGoal {
+    if (_newIndex == _customNewIndex) {
+      return _customNewGoal ?? widget.initialDailyNewGoal;
+    }
+    return _newPresets[_newIndex];
+  }
+
+  int get _effectiveReviewCap {
+    if (_reviewIndex == _customReviewIndex) {
+      return _customReviewCap ?? widget.initialDailyReviewCap;
+    }
+    return _reviewPresets[_reviewIndex];
+  }
+
+  bool get _needsReviewWarning => _effectiveReviewCap < _effectiveNewGoal * 2;
+
+  Future<bool> _promptCustomNewGoal() async {
+    final value = await showDialog<int>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _CustomNumberDialog(
+        title: '自定义每日新学',
+        subtitle: '请输入 101 ~ 500 之间的正整数',
+        min: 101,
+        max: 500,
+        initialValue: _customNewGoal,
+      ),
+    );
+    if (value == null || !mounted) return false;
+    setState(() {
+      _customNewGoal = value;
+      _newIndex = _customNewIndex;
+    });
+    return true;
+  }
+
+  Future<bool> _promptCustomReviewCap() async {
+    final value = await showDialog<int>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _CustomNumberDialog(
+        title: '自定义每日复习上限',
+        subtitle: '请输入 301 ~ 1000 之间的正整数',
+        min: 301,
+        max: 1000,
+        initialValue: _customReviewCap,
+      ),
+    );
+    if (value == null || !mounted) return false;
+    setState(() {
+      _customReviewCap = value;
+      _reviewIndex = _customReviewIndex;
+    });
+    return true;
+  }
+
+  Future<void> _handleConfirm() async {
+    if (_newIndex == _customNewIndex && _customNewGoal == null) {
+      setState(() => _activeTab = 0);
+      final ok = await _promptCustomNewGoal();
+      if (!ok || !mounted) return;
+    }
+    if (_reviewIndex == _customReviewIndex && _customReviewCap == null) {
+      setState(() => _activeTab = 1);
+      final ok = await _promptCustomReviewCap();
+      if (!ok || !mounted) return;
+    }
+
+    Navigator.of(context).pop((
+      dailyNewGoal: _effectiveNewGoal,
+      dailyReviewCap: _effectiveReviewCap,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final finishText = formatEstimatedFinishDate(
+      remainingUnlearned: widget.remainingUnlearned,
+      dailyNewGoal: _effectiveNewGoal,
+    );
+    final daysNeeded = widget.remainingUnlearned > 0
+        ? (widget.remainingUnlearned / _effectiveNewGoal).ceil()
+        : 0;
+
+    final newLabels = [
+      for (final preset in _newPresets) '$preset 词',
+      _customNewGoal != null ? '自定义 ($_customNewGoal 词)' : '自定义 (>100)',
+    ];
+    final reviewLabels = [
+      for (final preset in _reviewPresets) '$preset 词',
+      _customReviewCap != null ? '自定义 ($_customReviewCap 词)' : '自定义 (>300)',
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            HakimiColors.surfaceElevated,
+            HakimiColors.bgDeep,
+          ],
+        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(
+            color: HakimiColors.borderHighlight.withValues(alpha: 0.72),
+            width: 1,
+          ),
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 18 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Text(
+                '调整学习计划',
+                style: TextStyle(
+                  color: HakimiColors.textPrimary,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                style: TextButton.styleFrom(
+                  foregroundColor: HakimiColors.textSecondary,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                ),
+                child: const Text('取消'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Top segmented tab switcher.
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: HakimiColors.bgVoid.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: HakimiColors.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _SegmentedPlanTab(
+                    key: const Key('study_plan_tab_new'),
+                    title: '每日新学',
+                    valueBadge: _newIndex == _customNewIndex &&
+                            _customNewGoal == null
+                        ? '>100'
+                        : '$_effectiveNewGoal 词',
+                    selected: _activeTab == 0,
+                    accent: HakimiColors.softLavender,
+                    onTap: () => setState(() => _activeTab = 0),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _SegmentedPlanTab(
+                    key: const Key('study_plan_tab_review'),
+                    title: '每日复习上限',
+                    valueBadge: _reviewIndex == _customReviewIndex &&
+                            _customReviewCap == null
+                        ? '>300'
+                        : '$_effectiveReviewCap 词',
+                    selected: _activeTab == 1,
+                    accent: HakimiColors.starCyan,
+                    onTap: () => setState(() => _activeTab = 1),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          // Dual wheel panels kept alive via IndexedStack.
+          IndexedStack(
+            index: _activeTab,
+            children: [
+              // Panel 0: Daily New Goal Wheel.
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _DarkWheelPicker(
+                    wheelKey: const Key('study_plan_new_wheel'),
+                    controller: _newController,
+                    labels: newLabels,
+                    selectedIndex: _newIndex,
+                    accentColor: HakimiColors.softLavender,
+                    onSelectedIndexChanged: (index) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _newIndex = index);
+                    },
+                    onSelectedItemTap: (index) {
+                      if (index == _customNewIndex) {
+                        _promptCustomNewGoal();
+                      }
+                    },
+                  ),
+                  if (_newIndex == _customNewIndex) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      key: const Key('study_plan_custom_new_btn'),
+                      onPressed: _promptCustomNewGoal,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: HakimiColors.softLavender,
+                        side: const BorderSide(
+                          color: HakimiColors.borderHighlight,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 15),
+                      label: Text(
+                        _customNewGoal != null
+                            ? '编辑自定义词数 ($_customNewGoal 词)'
+                            : '输入自定义词数 (101~500)',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: HakimiColors.surfaceCard.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: HakimiColors.borderSubtle),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 16,
+                          color: HakimiColors.starGold.withValues(alpha: 0.92),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                finishText,
+                                key: const Key('study_plan_sheet_finish_date'),
+                                style: const TextStyle(
+                                  color: HakimiColors.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (widget.remainingUnlearned > 0) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${widget.currentBookName ?? '当前词书'} · 剩余 ${widget.remainingUnlearned} 词（约 $daysNeeded 天）',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: HakimiColors.textMuted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              // Panel 1: Daily Review Cap Wheel.
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _DarkWheelPicker(
+                    wheelKey: const Key('study_plan_review_wheel'),
+                    controller: _reviewController,
+                    labels: reviewLabels,
+                    selectedIndex: _reviewIndex,
+                    accentColor: HakimiColors.starCyan,
+                    onSelectedIndexChanged: (index) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _reviewIndex = index);
+                    },
+                    onSelectedItemTap: (index) {
+                      if (index == _customReviewIndex) {
+                        _promptCustomReviewCap();
+                      }
+                    },
+                  ),
+                  if (_reviewIndex == _customReviewIndex) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      key: const Key('study_plan_custom_review_btn'),
+                      onPressed: _promptCustomReviewCap,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: HakimiColors.starCyan,
+                        side: BorderSide(
+                          color: HakimiColors.starCyan.withValues(alpha: 0.45),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 15),
+                      label: Text(
+                        _customReviewCap != null
+                            ? '编辑自定义上限 ($_customReviewCap 词)'
+                            : '输入自定义上限 (301~1000)',
+                        style: const TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _needsReviewWarning
+                          ? HakimiColors.warmAmber.withValues(alpha: 0.12)
+                          : HakimiColors.surfaceCard.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _needsReviewWarning
+                            ? HakimiColors.warmAmber.withValues(alpha: 0.42)
+                            : HakimiColors.borderSubtle,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _needsReviewWarning
+                              ? Icons.tips_and_updates_outlined
+                              : Icons.verified_outlined,
+                          size: 16,
+                          color: _needsReviewWarning
+                              ? HakimiColors.warmAmber
+                              : HakimiColors.successMint,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _needsReviewWarning
+                                ? '新学较多，建议适当提高复习上限'
+                                : '复习上限充足，可稳定承接每日新学 $_effectiveNewGoal 词的记忆巩固',
+                            key: _needsReviewWarning
+                                ? const Key('study_plan_review_warning')
+                                : const Key('study_plan_review_ok'),
+                            style: TextStyle(
+                              color: _needsReviewWarning
+                                  ? HakimiColors.warmAmber
+                                  : HakimiColors.textSecondary,
+                              fontSize: 12.5,
+                              fontWeight: _needsReviewWarning
+                                  ? FontWeight.w500
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          FilledButton(
+            key: const Key('study_plan_confirm_btn'),
+            onPressed: _handleConfirm,
+            style: FilledButton.styleFrom(
+              backgroundColor: HakimiColors.primaryPurple,
+              foregroundColor: const Color(0xFF120C29),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+            child: const Text(
+              '确认',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentedPlanTab extends StatelessWidget {
+  const _SegmentedPlanTab({
+    super.key,
+    required this.title,
+    required this.valueBadge,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String title;
+  final String valueBadge;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: 0.16)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected
+                ? accent.withValues(alpha: 0.45)
+                : Colors.transparent,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                color: selected
+                    ? HakimiColors.textPrimary
+                    : HakimiColors.textSecondary,
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              valueBadge,
+              style: TextStyle(
+                color: selected ? accent : HakimiColors.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DarkWheelPicker extends StatelessWidget {
+  const _DarkWheelPicker({
+    required this.wheelKey,
+    required this.controller,
+    required this.labels,
+    required this.selectedIndex,
+    required this.accentColor,
+    required this.onSelectedIndexChanged,
+    required this.onSelectedItemTap,
+  });
+
+  final Key wheelKey;
+  final FixedExtentScrollController controller;
+  final List<String> labels;
+  final int selectedIndex;
+  final Color accentColor;
+  final ValueChanged<int> onSelectedIndexChanged;
+  final ValueChanged<int> onSelectedItemTap;
+
+  static const double _itemExtent = 44.0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 208,
+      decoration: BoxDecoration(
+        color: HakimiColors.bgVoid.withValues(alpha: 0.56),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: HakimiColors.borderSubtle),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Highlighted center selection band.
+          IgnorePointer(
+            child: Container(
+              height: _itemExtent,
+              margin: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: accentColor.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(
+                  color: accentColor.withValues(alpha: 0.42),
+                  width: 1,
+                ),
+              ),
+            ),
+          ),
+          // Smooth dark wheel list.
+          ListWheelScrollView.useDelegate(
+            key: wheelKey,
+            controller: controller,
+            itemExtent: _itemExtent,
+            diameterRatio: 1.45,
+            perspective: 0.0028,
+            squeeze: 1.05,
+            physics: const FixedExtentScrollPhysics(),
+            onSelectedItemChanged: onSelectedIndexChanged,
+            childDelegate: ListWheelChildBuilderDelegate(
+              childCount: labels.length,
+              builder: (context, index) {
+                final isSelected = index == selectedIndex;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (isSelected) {
+                      onSelectedItemTap(index);
+                    } else {
+                      controller.animateToItem(
+                        index,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                      );
+                    }
+                  },
+                  child: Center(
+                    child: Text(
+                      labels[index],
+                      style: TextStyle(
+                        color: isSelected
+                            ? HakimiColors.textPrimary
+                            : HakimiColors.textMuted,
+                        fontSize: isSelected ? 17.5 : 14.5,
+                        fontWeight:
+                            isSelected ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          // Top fade mask.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 52,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(20)),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      HakimiColors.bgVoid.withValues(alpha: 0.88),
+                      HakimiColors.bgVoid.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // Bottom fade mask.
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: 52,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius:
+                      const BorderRadius.vertical(bottom: Radius.circular(20)),
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      HakimiColors.bgVoid.withValues(alpha: 0.88),
+                      HakimiColors.bgVoid.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

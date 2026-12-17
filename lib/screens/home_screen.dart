@@ -296,7 +296,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       MaterialPageRoute<void>(
         builder: (_) => StudyPlaceholderScreen(
           book: data.currentBook,
-          dueReviewCount: data.dueReviewCount,
+          dueReviewCount: data.effectiveDueReviewCount,
           dailyNewGoal: data.dailyNewGoal,
           todayNewCount: data.todayLog.newCount,
           remainingNewCount: data.remainingNewTarget,
@@ -873,7 +873,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       _FrostedActionCard(
                         key: const Key('home_review_card'),
                         title: 'Review',
-                        count: data.dueReviewCount,
+                        count: data.effectiveDueReviewCount,
                         countLabel: '今日待复习',
                         accentColor: HakimiColors.starCyan,
                         tintColors: const [

@@ -27,7 +27,7 @@ class DatabaseHelper {
   static const String userDbFileName = 'user_data.db';
 
   /// Expected schema version bundled in `assets/db/vocab.db` (`metadata.schema_version`).
-  static const int expectedVocabSchemaVersion = 2;
+  static const int expectedVocabSchemaVersion = 3;
 
   /// SQLite schema version of `user_data.db`.
   static const int userDbVersion = 2;
@@ -36,13 +36,26 @@ class DatabaseHelper {
   static const String _prefVocabBuiltAt = 'vocab_db_built_at';
   static const String _prefLastCheckedAppBuild = 'vocab_db_last_app_build';
   static const String _prefSelectedBookId = 'hakimi_selected_book_id';
+  static const String _prefNickname = 'hakimi_user_nickname';
   static const String _prefDailyNewGoal = 'hakimi_daily_new_goal';
+  static const String _prefDailyReviewCap = 'hakimi_daily_review_cap';
+  static const String _prefBookSortMode = 'hakimi_book_sort_mode';
 
   /// Default active wordbook ID bound on first launch.
   static const String defaultBookId = 'cet46_core';
 
+  /// Default user display nickname.
+  static const String defaultNickname = UserPreferences.defaultNickname;
+
   /// Default daily new-word study goal.
-  static const int defaultDailyNewGoal = 20;
+  static const int defaultDailyNewGoal = UserPreferences.defaultDailyNewGoal;
+
+  /// Default daily review cap.
+  static const int defaultDailyReviewCap = UserPreferences.defaultDailyReviewCap;
+
+  /// Default wordbook sort mode.
+  static const BookSortMode defaultBookSortMode =
+      UserPreferences.defaultBookSortMode;
 
   static const int _sqlChunkSize = 500;
 
@@ -686,6 +699,97 @@ class DatabaseHelper {
     );
   }
 
+  /// Efficiently computes progress statistics for all books in `vocab.db`.
+  Future<Map<String, BookProgressStats>> getAllBookProgressStats() async {
+    final books = await getAllBooks();
+    if (books.isEmpty) return const {};
+
+    final userDb = await userDatabase;
+    final progressRows = await userDb.query(
+      'word_progress',
+      columns: ['word_id', 'status'],
+      where: 'status != ?',
+      whereArgs: [WordLearningStatus.unlearned.dbValue],
+    );
+
+    if (progressRows.isEmpty) {
+      return {
+        for (final book in books)
+          book.id: BookProgressStats(
+            bookId: book.id,
+            totalWords: book.wordCount,
+            unlearnedCount: book.wordCount,
+            learningCount: 0,
+            masteredCount: 0,
+            slashedCount: 0,
+          ),
+      };
+    }
+
+    final statusByWordId = <int, WordLearningStatus>{};
+    for (final row in progressRows) {
+      final wordId = row['word_id'] as int?;
+      if (wordId != null) {
+        statusByWordId[wordId] =
+            WordLearningStatus.fromDbValue(row['status'] as String?);
+      }
+    }
+
+    final learningByBook = <String, int>{};
+    final masteredByBook = <String, int>{};
+    final slashedByBook = <String, int>{};
+
+    final vocabDb = await vocabDatabase;
+    final wordIds = statusByWordId.keys.toList(growable: false);
+    for (var i = 0; i < wordIds.length; i += _sqlChunkSize) {
+      final chunk = wordIds.sublist(
+        i,
+        (i + _sqlChunkSize).clamp(0, wordIds.length),
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final mappingRows = await vocabDb.query(
+        'book_words',
+        columns: ['book_id', 'word_id'],
+        where: 'word_id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final row in mappingRows) {
+        final bookId = row['book_id'] as String?;
+        final wordId = row['word_id'] as int?;
+        if (bookId == null || wordId == null) continue;
+        final status = statusByWordId[wordId];
+        switch (status) {
+          case WordLearningStatus.learning:
+            learningByBook[bookId] = (learningByBook[bookId] ?? 0) + 1;
+          case WordLearningStatus.mastered:
+            masteredByBook[bookId] = (masteredByBook[bookId] ?? 0) + 1;
+          case WordLearningStatus.slashed:
+            slashedByBook[bookId] = (slashedByBook[bookId] ?? 0) + 1;
+          case WordLearningStatus.unlearned || null:
+            break;
+        }
+      }
+    }
+
+    return {
+      for (final book in books)
+        book.id: () {
+          final learning = learningByBook[book.id] ?? 0;
+          final mastered = masteredByBook[book.id] ?? 0;
+          final slashed = slashedByBook[book.id] ?? 0;
+          final unlearned = book.wordCount - learning - mastered - slashed;
+          return BookProgressStats(
+            bookId: book.id,
+            totalWords: book.wordCount,
+            unlearnedCount: unlearned < 0 ? 0 : unlearned,
+            learningCount: learning,
+            masteredCount: mastered,
+            slashedCount: slashed,
+          );
+        }(),
+    };
+  }
+
   /// Fetches up to [limit] unlearned words from [bookId] in `word_rank` order.
   Future<List<WordEntry>> getNextNewWordsForBook(
     String bookId, {
@@ -933,20 +1037,102 @@ class DatabaseHelper {
     await prefs.setString(_prefSelectedBookId, bookId);
   }
 
+  /// Returns the user's persisted display nickname, defaulting to [defaultNickname].
+  Future<String> getNickname() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString(_prefNickname)?.trim();
+    if (stored != null && stored.isNotEmpty) {
+      return stored;
+    }
+    return defaultNickname;
+  }
+
+  /// Persists the user's display nickname.
+  Future<void> setNickname(String nickname) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = nickname.trim();
+    await prefs.setString(
+      _prefNickname,
+      trimmed.isEmpty ? defaultNickname : trimmed,
+    );
+  }
+
   /// Returns the user's daily new-word goal, defaulting to [defaultDailyNewGoal].
   Future<int> getDailyNewGoal() async {
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getInt(_prefDailyNewGoal);
     if (stored != null && stored > 0) {
-      return stored;
+      return stored.clamp(5, 500);
     }
     return defaultDailyNewGoal;
   }
 
-  /// Persists the user's daily new-word goal.
+  /// Persists the user's daily new-word goal (5..500).
   Future<void> setDailyNewGoal(int goal) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_prefDailyNewGoal, goal.clamp(5, 200));
+    await prefs.setInt(_prefDailyNewGoal, goal.clamp(5, 500));
+  }
+
+  /// Returns the user's daily review cap, defaulting to [defaultDailyReviewCap].
+  Future<int> getDailyReviewCap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getInt(_prefDailyReviewCap);
+    if (stored != null && stored > 0) {
+      return stored.clamp(40, 1000);
+    }
+    return defaultDailyReviewCap;
+  }
+
+  /// Persists the user's daily review cap (40..1000).
+  Future<void> setDailyReviewCap(int cap) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefDailyReviewCap, cap.clamp(40, 1000));
+  }
+
+  /// Persists both daily new-word goal and daily review cap together.
+  Future<void> updateStudyPlanGoals({
+    required int dailyNewGoal,
+    required int dailyReviewCap,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setInt(_prefDailyNewGoal, dailyNewGoal.clamp(5, 500)),
+      prefs.setInt(_prefDailyReviewCap, dailyReviewCap.clamp(40, 1000)),
+    ]);
+  }
+
+  /// Returns the persisted wordbook sort mode, defaulting to [defaultBookSortMode].
+  Future<BookSortMode> getBookSortMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return BookSortMode.fromStorageKey(prefs.getString(_prefBookSortMode));
+  }
+
+  /// Persists the wordbook sort mode.
+  Future<void> setBookSortMode(BookSortMode mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefBookSortMode, mode.storageKey);
+  }
+
+  /// Reads all unified user preferences in one SharedPreferences lookup.
+  Future<UserPreferences> getUserPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawNickname = prefs.getString(_prefNickname)?.trim();
+    final rawNewGoal = prefs.getInt(_prefDailyNewGoal);
+    final rawReviewCap = prefs.getInt(_prefDailyReviewCap);
+    final rawSortMode = prefs.getString(_prefBookSortMode);
+
+    return UserPreferences(
+      nickname: (rawNickname != null && rawNickname.isNotEmpty)
+          ? rawNickname
+          : defaultNickname,
+      dailyNewGoal: (rawNewGoal != null && rawNewGoal > 0)
+          ? rawNewGoal.clamp(5, 500)
+          : defaultDailyNewGoal,
+      dailyReviewCap: (rawReviewCap != null && rawReviewCap > 0)
+          ? rawReviewCap.clamp(40, 1000)
+          : defaultDailyReviewCap,
+      bookSortMode: BookSortMode.fromStorageKey(rawSortMode),
+    );
   }
 
   /// Counts words in [bookId] currently due for review (`status = '学习中'` and `due_date <= now`).

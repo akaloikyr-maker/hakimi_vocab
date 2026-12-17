@@ -1,5 +1,32 @@
 import 'dart:convert';
 
+String _safeString(Object? value) {
+  if (value == null) return '';
+  if (value is String) return value;
+  return value.toString();
+}
+
+int _safeInt(Object? value, [int fallback = 0]) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim()) ?? fallback;
+  return fallback;
+}
+
+/// Parsed morphological inflection item from `words.exchange`
+/// (e.g. `d:abandoned/p:abandoned/i:abandoning/3:abandons`).
+class WordExchangeItem {
+  const WordExchangeItem({
+    required this.code,
+    required this.label,
+    required this.word,
+  });
+
+  final String code;
+  final String label;
+  final String word;
+}
+
 /// Example sentence item stored in `words.sentences_json`.
 class WordSentence {
   const WordSentence({
@@ -14,9 +41,9 @@ class WordSentence {
 
   factory WordSentence.fromJson(Map<String, dynamic> json) {
     return WordSentence(
-      en: (json['en'] as String?) ?? '',
-      cn: (json['cn'] as String?) ?? '',
-      source: (json['source'] as String?) ?? '',
+      en: _safeString(json['en']).trim(),
+      cn: _safeString(json['cn']).trim(),
+      source: _safeString(json['source']).trim(),
     );
   }
 
@@ -39,8 +66,8 @@ class WordPhrase {
 
   factory WordPhrase.fromJson(Map<String, dynamic> json) {
     return WordPhrase(
-      en: (json['en'] as String?) ?? '',
-      cn: (json['cn'] as String?) ?? '',
+      en: _safeString(json['en']).trim(),
+      cn: _safeString(json['cn']).trim(),
     );
   }
 
@@ -65,11 +92,18 @@ class WordSynonymGroup {
   factory WordSynonymGroup.fromJson(Map<String, dynamic> json) {
     final rawWords = json['words'];
     final wordList = rawWords is List
-        ? rawWords.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        ? rawWords
+            .map(
+              (e) => e is Map
+                  ? _safeString(e['word'] ?? e['w']).trim()
+                  : _safeString(e).trim(),
+            )
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
         : const <String>[];
     return WordSynonymGroup(
-      pos: (json['pos'] as String?) ?? '',
-      tran: (json['tran'] as String?) ?? '',
+      pos: _safeString(json['pos']).trim(),
+      tran: _safeString(json['tran']).trim(),
       words: wordList,
     );
   }
@@ -93,8 +127,8 @@ class WordRelItem {
 
   factory WordRelItem.fromJson(Map<String, dynamic> json) {
     return WordRelItem(
-      word: (json['word'] as String?) ?? '',
-      tran: (json['tran'] as String?) ?? '',
+      word: _safeString(json['word']).trim(),
+      tran: _safeString(json['tran']).trim(),
     );
   }
 
@@ -116,15 +150,20 @@ class WordRelGroup {
 
   factory WordRelGroup.fromJson(Map<String, dynamic> json) {
     final rawWords = json['words'];
-    final items = rawWords is List
-        ? rawWords
-            .whereType<Map<String, dynamic>>()
-            .map(WordRelItem.fromJson)
-            .toList()
-        : const <WordRelItem>[];
+    final items = <WordRelItem>[];
+    if (rawWords is List) {
+      for (final element in rawWords) {
+        if (element is Map) {
+          final item = WordRelItem.fromJson(Map<String, dynamic>.from(element));
+          if (item.word.isNotEmpty) {
+            items.add(item);
+          }
+        }
+      }
+    }
     return WordRelGroup(
-      pos: (json['pos'] as String?) ?? '',
-      words: items,
+      pos: _safeString(json['pos']).trim(),
+      words: List<WordRelItem>.unmodifiable(items),
     );
   }
 
@@ -146,8 +185,8 @@ class WordDistractor {
 
   factory WordDistractor.fromJson(Map<String, dynamic> json) {
     return WordDistractor(
-      word: (json['word'] as String?) ?? '',
-      translation: (json['translation'] as String?) ?? '',
+      word: _safeString(json['word']).trim(),
+      translation: _safeString(json['translation']).trim(),
     );
   }
 
@@ -209,79 +248,176 @@ class WordEntry {
   /// Optional rank populated when queried via `book_words` join.
   final int? wordRank;
 
-  /// Exam tags split into a list (e.g. `['cet4', 'cet6', 'ky']`).
-  List<String> get tagList =>
-      tags.isEmpty ? const [] : tags.split(' ').where((t) => t.isNotEmpty).toList();
+  /// Maps standard exam tag codes (`cet4`/`cet6`/`ky`/`gk`/`zk`/`ielts`/`toefl`/`gre`)
+  /// into concise Chinese/standard display badges.
+  static const Map<String, String> _examTagLabels = {
+    'zk': '中考',
+    'gk': '高考',
+    'cet4': '四级',
+    'cet6': '六级',
+    'ky': '考研',
+    'ielts': '雅思',
+    'toefl': '托福',
+    'gre': 'GRE',
+  };
+
+  /// Maps ECDICT `exchange` inflection codes to readable Chinese labels.
+  static const Map<String, String> _exchangeLabels = {
+    '0': '原形',
+    'p': '过去式',
+    'd': '过去分词',
+    'i': '现在分词',
+    '3': '第三人称单数',
+    's': '复数',
+    'r': '比较级',
+    't': '最高级',
+  };
+
+  /// Formats a single raw exam tag token into a concise display label.
+  static String formatExamTag(String rawTag) {
+    final normalized = rawTag.trim().toLowerCase();
+    if (normalized.isEmpty) return '';
+    return _examTagLabels[normalized] ?? rawTag.trim().toUpperCase();
+  }
+
+  /// Exam tags split into raw tokens (e.g. `['cet4', 'cet6', 'ky']`).
+  List<String> get tagList => tags.trim().isEmpty
+      ? const []
+      : tags
+          .trim()
+          .split(RegExp(r'[\s,/]+'))
+          .where((t) => t.isNotEmpty)
+          .toList(growable: false);
+
+  /// Deduplicated human-readable exam tag badges (e.g. `['四级', '六级', '考研']`).
+  List<String> get displayTagLabels {
+    if (tagList.isEmpty) return const [];
+    final seen = <String>{};
+    final result = <String>[];
+    for (final raw in tagList) {
+      final label = formatExamTag(raw);
+      if (label.isNotEmpty && seen.add(label)) {
+        result.add(label);
+      }
+    }
+    return List<String>.unmodifiable(result);
+  }
+
+  /// Parses `exchange` (e.g. `d:abandoned/p:abandoned/i:abandoning/3:abandons`)
+  /// into readable Chinese-labeled inflection items, safely ignoring unknown
+  /// or malformed segments.
+  List<WordExchangeItem> get exchangeItems {
+    final trimmed = exchange.trim();
+    if (trimmed.isEmpty) return const [];
+    final items = <WordExchangeItem>[];
+    final seenCodes = <String>{};
+    for (final segment in trimmed.split('/')) {
+      final sepIdx = segment.indexOf(':');
+      if (sepIdx <= 0 || sepIdx >= segment.length - 1) continue;
+      final code = segment.substring(0, sepIdx).trim().toLowerCase();
+      final value = segment.substring(sepIdx + 1).trim();
+      final label = _exchangeLabels[code];
+      if (label == null || value.isEmpty) continue;
+      if (seenCodes.add('$code:$value')) {
+        items.add(WordExchangeItem(code: code, label: label, word: value));
+      }
+    }
+    return List<WordExchangeItem>.unmodifiable(items);
+  }
+
+  /// Normalized multi-line Chinese translation with literal `\n` sequences resolved.
+  String get normalizedTranslation =>
+      translation.replaceAll(r'\n', '\n').trim();
+
+  /// Normalized multi-line English definition with literal `\n` sequences resolved.
+  String get normalizedDefinition => definition.replaceAll(r'\n', '\n').trim();
 
   /// First line of Chinese translation, falling back to English definition.
   String get briefTranslation {
-    if (translation.isNotEmpty) {
-      final first = translation.split('\n').first.trim();
+    if (normalizedTranslation.isNotEmpty) {
+      final first = normalizedTranslation
+          .split('\n')
+          .map((line) => line.trim())
+          .firstWhere((line) => line.isNotEmpty, orElse: () => '');
       if (first.isNotEmpty) return first;
     }
-    if (definition.isNotEmpty) {
-      return definition.split('\n').first.trim();
+    if (normalizedDefinition.isNotEmpty) {
+      return normalizedDefinition
+          .split('\n')
+          .map((line) => line.trim())
+          .firstWhere((line) => line.isNotEmpty, orElse: () => '');
     }
     return '';
   }
 
   factory WordEntry.fromMap(Map<String, Object?> map) {
+    final word = _safeString(map['word']).trim();
+    final rawLower = _safeString(map['word_lower']).trim();
     return WordEntry(
-      id: (map['id'] as int?) ?? 0,
-      word: (map['word'] as String?) ?? '',
-      wordLower: (map['word_lower'] as String?) ?? '',
-      phoneticUk: (map['phonetic_uk'] as String?) ?? '',
-      phoneticUs: (map['phonetic_us'] as String?) ?? '',
-      translation: (map['translation'] as String?) ?? '',
-      definition: (map['definition'] as String?) ?? '',
-      pos: (map['pos'] as String?) ?? '',
-      collins: (map['collins'] as int?) ?? 0,
-      oxford: (map['oxford'] as int?) ?? 0,
-      tags: (map['tags'] as String?) ?? '',
-      bnc: (map['bnc'] as int?) ?? 0,
-      frq: (map['frq'] as int?) ?? 0,
-      exchange: (map['exchange'] as String?) ?? '',
+      id: _safeInt(map['id']),
+      word: word,
+      wordLower: rawLower.isNotEmpty ? rawLower : word.toLowerCase(),
+      phoneticUk: _safeString(map['phonetic_uk']).trim(),
+      phoneticUs: _safeString(map['phonetic_us']).trim(),
+      translation: _safeString(map['translation']),
+      definition: _safeString(map['definition']),
+      pos: _safeString(map['pos']).trim(),
+      collins: _safeInt(map['collins']),
+      oxford: _safeInt(map['oxford']),
+      tags: _safeString(map['tags']).trim(),
+      bnc: _safeInt(map['bnc']),
+      frq: _safeInt(map['frq']),
+      exchange: _safeString(map['exchange']).trim(),
       sentences: _decodeJsonList(
-        map['sentences_json'] as String?,
+        map['sentences_json'],
         WordSentence.fromJson,
       ),
       phrases: _decodeJsonList(
-        map['phrases_json'] as String?,
+        map['phrases_json'],
         WordPhrase.fromJson,
       ),
       synonyms: _decodeJsonList(
-        map['synonyms_json'] as String?,
+        map['synonyms_json'],
         WordSynonymGroup.fromJson,
       ),
       relWords: _decodeJsonList(
-        map['rel_words_json'] as String?,
+        map['rel_words_json'],
         WordRelGroup.fromJson,
       ),
-      remMethod: (map['rem_method'] as String?) ?? '',
-      syllableWord: (map['syllable_word'] as String?) ?? '',
+      remMethod: _safeString(map['rem_method']).trim(),
+      syllableWord: _safeString(map['syllable_word']).trim(),
       distractors: _decodeJsonList(
-        map['distractors_json'] as String?,
+        map['distractors_json'],
         WordDistractor.fromJson,
       ),
-      wordRank: map['word_rank'] as int?,
+      wordRank: map['word_rank'] == null ? null : _safeInt(map['word_rank']),
     );
   }
 
   static List<T> _decodeJsonList<T>(
-    String? raw,
+    Object? raw,
     T Function(Map<String, dynamic>) fromJson,
   ) {
-    if (raw == null || raw.isEmpty || raw == '[]') {
+    if (raw is! String) return const [];
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == '[]') {
       return const [];
     }
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(trimmed);
       if (decoded is! List) return const [];
-      return decoded
-          .whereType<Map<String, dynamic>>()
-          .map(fromJson)
-          .toList(growable: false);
-    } on FormatException {
+      final items = <T>[];
+      for (final element in decoded) {
+        if (element is Map) {
+          try {
+            items.add(fromJson(Map<String, dynamic>.from(element)));
+          } catch (_) {
+            // Safely skip any single malformed item.
+          }
+        }
+      }
+      return List<T>.unmodifiable(items);
+    } catch (_) {
       return const [];
     }
   }

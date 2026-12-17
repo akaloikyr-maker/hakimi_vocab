@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/vocab_models.dart';
+import '../screens/word_detail_screen.dart';
 import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
@@ -75,7 +76,6 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
 
   List<WordEntry> _results = const [];
   Set<int> _notebookIds = const {};
-  int? _expandedWordId;
   int? _speakingWordId;
   bool _isSearching = false;
   String _lastQuery = '';
@@ -114,7 +114,6 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
         _lastQuery = '';
         _results = const [];
         _notebookIds = const {};
-        _expandedWordId = null;
         _isSearching = false;
       });
       return;
@@ -142,9 +141,6 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
         _results = words;
         _notebookIds = starred;
         _isSearching = false;
-        if (words.length == 1) {
-          _expandedWordId = words.first.id;
-        }
       });
     } catch (_) {
       if (!mounted || generation != _searchGeneration) return;
@@ -197,6 +193,43 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
         ),
       ),
     );
+  }
+
+  Future<void> _refreshNotebookIds() async {
+    if (_results.isEmpty) return;
+    try {
+      final starred = await widget.repository.getNotebookWordIds(
+        _results.map((w) => w.id).toList(growable: false),
+      );
+      if (!mounted) return;
+      setState(() {
+        _notebookIds = starred;
+      });
+    } catch (_) {
+      // Ignore transient refresh failures.
+    }
+  }
+
+  Future<void> _openWordDetail(WordEntry entry) async {
+    _focusNode.unfocus();
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => WordDetailScreen(
+          entry: entry,
+          repository: widget.repository,
+          initialIsStarred: _notebookIds.contains(entry.id),
+          onSpeak: widget.onSpeak != null
+              ? (text, {String language = 'en-US'}) => widget.onSpeak!(text)
+              : null,
+          onStarChanged: () {
+            widget.onNotebookChanged?.call();
+            _refreshNotebookIds();
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _refreshNotebookIds();
   }
 
   void _applyQuickHint(String hint) {
@@ -477,19 +510,14 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
       itemBuilder: (context, index) {
         final entry = _results[index];
         final isStarred = _notebookIds.contains(entry.id);
-        final isExpanded = _expandedWordId == entry.id;
         final isSpeaking = _speakingWordId == entry.id;
 
         return _DictionaryResultCard(
+          key: Key('dict_result_${entry.id}'),
           entry: entry,
           isStarred: isStarred,
-          isExpanded: isExpanded,
           isSpeaking: isSpeaking,
-          onTap: () {
-            setState(() {
-              _expandedWordId = isExpanded ? null : entry.id;
-            });
-          },
+          onTap: () => _openWordDetail(entry),
           onSpeak: () => _handleSpeak(entry),
           onToggleNotebook: () => _handleToggleNotebook(entry),
         );
@@ -500,9 +528,9 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
 
 class _DictionaryResultCard extends StatelessWidget {
   const _DictionaryResultCard({
+    super.key,
     required this.entry,
     required this.isStarred,
-    required this.isExpanded,
     required this.isSpeaking,
     required this.onTap,
     required this.onSpeak,
@@ -511,7 +539,6 @@ class _DictionaryResultCard extends StatelessWidget {
 
   final WordEntry entry;
   final bool isStarred;
-  final bool isExpanded;
   final bool isSpeaking;
   final VoidCallback onTap;
   final VoidCallback onSpeak;
@@ -531,25 +558,20 @@ class _DictionaryResultCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showSyllable = entry.syllableWord.isNotEmpty;
-    final translationText = entry.translation.isNotEmpty
-        ? entry.translation
-        : entry.definition;
+    final briefText = entry.briefTranslation;
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
+        splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.14),
         child: Ink(
           padding: const EdgeInsets.fromLTRB(15, 13, 10, 13),
           decoration: BoxDecoration(
             color: HakimiColors.surfaceCard.withValues(alpha: 0.9),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: isExpanded
-                  ? HakimiColors.borderHighlight
-                  : HakimiColors.borderSubtle,
-            ),
+            border: Border.all(color: HakimiColors.borderSubtle),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -651,66 +673,30 @@ class _DictionaryResultCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (translationText.isNotEmpty) ...[
+              if (briefText.isNotEmpty) ...[
                 const SizedBox(height: 6),
-                Text(
-                  isExpanded ? translationText : entry.briefTranslation,
-                  maxLines: isExpanded ? null : 2,
-                  overflow: isExpanded
-                      ? TextOverflow.visible
-                      : TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: HakimiColors.textSecondary,
-                    fontSize: 13.5,
-                    height: 1.45,
-                  ),
-                ),
-              ],
-              if (isExpanded && entry.sentences.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    color: HakimiColors.bgDeep.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: HakimiColors.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        entry.sentences.first.en,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        briefText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: HakimiColors.textPrimary,
-                          fontSize: 12.5,
-                          height: 1.4,
+                          color: HakimiColors.textSecondary,
+                          fontSize: 13.5,
+                          height: 1.45,
                         ),
                       ),
-                      if (entry.sentences.first.cn.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          entry.sentences.first.cn,
-                          style: const TextStyle(
-                            color: HakimiColors.textMuted,
-                            fontSize: 12,
-                            height: 1.35,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-              if (isExpanded && entry.remMethod.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '助记：${entry.remMethod}',
-                  style: const TextStyle(
-                    color: HakimiColors.softLavender,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: HakimiColors.textMuted.withValues(alpha: 0.78),
+                    ),
+                  ],
                 ),
               ],
             ],

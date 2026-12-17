@@ -59,6 +59,8 @@ class HomeDashboardData {
     required this.bookProgress,
     required this.dueReviewCount,
     required this.dailyNewGoal,
+    this.dailyReviewCap = UserPreferences.defaultDailyReviewCap,
+    this.nickname = UserPreferences.defaultNickname,
     required this.todayLog,
     required this.checkedInStreak,
     required this.totalCheckedInDays,
@@ -72,6 +74,8 @@ class HomeDashboardData {
   final BookProgressStats bookProgress;
   final int dueReviewCount;
   final int dailyNewGoal;
+  final int dailyReviewCap;
+  final String nickname;
   final DailyLog todayLog;
   final int checkedInStreak;
   final int totalCheckedInDays;
@@ -101,11 +105,21 @@ class HomeDashboardData {
     return remaining;
   }
 
+  int get remainingReviewQuota {
+    final remaining = dailyReviewCap - todayLog.reviewCount;
+    return remaining <= 0 ? 0 : remaining;
+  }
+
+  int get effectiveDueReviewCount =>
+      math.min(dueReviewCount, remainingReviewQuota);
+
   HomeDashboardData copyWith({
     VocabBook? currentBook,
     BookProgressStats? bookProgress,
     int? dueReviewCount,
     int? dailyNewGoal,
+    int? dailyReviewCap,
+    String? nickname,
     DailyLog? todayLog,
     int? checkedInStreak,
     int? totalCheckedInDays,
@@ -120,6 +134,8 @@ class HomeDashboardData {
       bookProgress: bookProgress ?? this.bookProgress,
       dueReviewCount: dueReviewCount ?? this.dueReviewCount,
       dailyNewGoal: dailyNewGoal ?? this.dailyNewGoal,
+      dailyReviewCap: dailyReviewCap ?? this.dailyReviewCap,
+      nickname: nickname ?? this.nickname,
       todayLog: todayLog ?? this.todayLog,
       checkedInStreak: checkedInStreak ?? this.checkedInStreak,
       totalCheckedInDays: totalCheckedInDays ?? this.totalCheckedInDays,
@@ -138,15 +154,29 @@ class ProfileOverviewData {
     required this.userStats,
     required this.metadata,
     required this.currentBook,
+    this.currentBookProgress,
+    this.nickname = UserPreferences.defaultNickname,
     required this.dailyNewGoal,
+    this.dailyReviewCap = UserPreferences.defaultDailyReviewCap,
     this.completedPlanCount = 0,
   });
 
   final UserStudyStats userStats;
   final VocabMetadata metadata;
   final VocabBook? currentBook;
+  final BookProgressStats? currentBookProgress;
+  final String nickname;
   final int dailyNewGoal;
+  final int dailyReviewCap;
   final int completedPlanCount;
+
+  /// Remaining unlearned words in the active wordbook.
+  int get remainingUnlearnedInCurrentBook {
+    if (currentBookProgress != null) {
+      return currentBookProgress!.unlearnedCount;
+    }
+    return currentBook?.wordCount ?? 0;
+  }
 }
 
 /// Abstract repository decoupling UI screens from concrete SQLite storage,
@@ -158,17 +188,42 @@ abstract class VocabRepository {
 
   Future<List<VocabBook>> getAllBooks({String? category});
 
+  Future<Map<String, BookProgressStats>> getAllBookProgressStats();
+
   Future<String> getSelectedBookId();
 
   Future<void> selectBook(String bookId);
 
+  Future<UserPreferences> getUserPreferences();
+
+  Future<void> updateNickname(String nickname);
+
   Future<void> updateDailyNewGoal(int goal);
 
+  Future<void> updateDailyReviewCap(int cap);
+
+  Future<void> updateStudyPlanGoals({
+    required int dailyNewGoal,
+    required int dailyReviewCap,
+  });
+
+  Future<BookSortMode> getBookSortMode();
+
+  Future<void> updateBookSortMode(BookSortMode mode);
+
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30});
+
+  Future<WordEntry?> getWordById(int wordId);
+
+  Future<WordEntry?> getWordByText(String word);
+
+  Future<WordProgress?> getWordProgress(int wordId);
 
   Future<Set<int>> getNotebookWordIds(List<int> wordIds);
 
   Future<bool> toggleNotebookWord(WordEntry entry);
+
+  Future<bool> toggleStar(WordEntry entry);
 
   Future<ProfileOverviewData> loadProfileOverview();
 
@@ -226,7 +281,7 @@ class SqliteVocabRepository implements VocabRepository {
     final results = await Future.wait<Object?>([
       _db.getBookProgressStats(book.id),
       _db.getDueReviewCountForBook(book.id, now: today),
-      _db.getDailyNewGoal(),
+      _db.getUserPreferences(),
       _db.getDailyLog(todayStr),
       _db.getCheckedInStreak(today: today),
       _db.getTotalCheckedInDays(),
@@ -236,7 +291,7 @@ class SqliteVocabRepository implements VocabRepository {
 
     final progress = results[0] as BookProgressStats;
     final dueCount = results[1] as int;
-    final dailyGoal = results[2] as int;
+    final prefs = results[2] as UserPreferences;
     final todayLog = (results[3] as DailyLog?) ?? DailyLog(dateStr: todayStr);
     final streak = results[4] as int;
     final totalCheckedInDays = results[5] as int;
@@ -257,7 +312,9 @@ class SqliteVocabRepository implements VocabRepository {
       currentBook: book,
       bookProgress: progress,
       dueReviewCount: dueCount,
-      dailyNewGoal: dailyGoal,
+      dailyNewGoal: prefs.dailyNewGoal,
+      dailyReviewCap: prefs.dailyReviewCap,
+      nickname: prefs.nickname,
       todayLog: todayLog,
       checkedInStreak: streak,
       totalCheckedInDays: totalCheckedInDays,
@@ -278,6 +335,11 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<Map<String, BookProgressStats>> getAllBookProgressStats() {
+    return _db.getAllBookProgressStats();
+  }
+
+  @override
   Future<String> getSelectedBookId() {
     return _db.getSelectedBookId();
   }
@@ -288,13 +350,64 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<UserPreferences> getUserPreferences() {
+    return _db.getUserPreferences();
+  }
+
+  @override
+  Future<void> updateNickname(String nickname) {
+    return _db.setNickname(nickname);
+  }
+
+  @override
   Future<void> updateDailyNewGoal(int goal) {
     return _db.setDailyNewGoal(goal);
   }
 
   @override
+  Future<void> updateDailyReviewCap(int cap) {
+    return _db.setDailyReviewCap(cap);
+  }
+
+  @override
+  Future<void> updateStudyPlanGoals({
+    required int dailyNewGoal,
+    required int dailyReviewCap,
+  }) {
+    return _db.updateStudyPlanGoals(
+      dailyNewGoal: dailyNewGoal,
+      dailyReviewCap: dailyReviewCap,
+    );
+  }
+
+  @override
+  Future<BookSortMode> getBookSortMode() {
+    return _db.getBookSortMode();
+  }
+
+  @override
+  Future<void> updateBookSortMode(BookSortMode mode) {
+    return _db.setBookSortMode(mode);
+  }
+
+  @override
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30}) {
     return _db.searchWords(query, limit: limit);
+  }
+
+  @override
+  Future<WordEntry?> getWordById(int wordId) {
+    return _db.getWordById(wordId);
+  }
+
+  @override
+  Future<WordEntry?> getWordByText(String word) {
+    return _db.getWordByText(word);
+  }
+
+  @override
+  Future<WordProgress?> getWordProgress(int wordId) {
+    return _db.getWordProgress(wordId);
   }
 
   @override
@@ -308,20 +421,30 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<bool> toggleStar(WordEntry entry) {
+    return _db.toggleDictionaryNotebookWord(entry);
+  }
+
+  @override
   Future<ProfileOverviewData> loadProfileOverview() async {
+    final activeBook = await _resolveActiveBook();
     final results = await Future.wait<Object?>([
       _db.getUserStudyStats(),
       _db.getMetadata(),
-      _resolveActiveBook(),
-      _db.getDailyNewGoal(),
+      _db.getBookProgressStats(activeBook.id),
+      _db.getUserPreferences(),
       _db.getCompletedPlanCount(),
     ]);
 
+    final prefs = results[3] as UserPreferences;
     return ProfileOverviewData(
       userStats: results[0] as UserStudyStats,
       metadata: results[1] as VocabMetadata,
-      currentBook: results[2] as VocabBook,
-      dailyNewGoal: results[3] as int,
+      currentBook: activeBook,
+      currentBookProgress: results[2] as BookProgressStats,
+      nickname: prefs.nickname,
+      dailyNewGoal: prefs.dailyNewGoal,
+      dailyReviewCap: prefs.dailyReviewCap,
       completedPlanCount: results[4] as int,
     );
   }
