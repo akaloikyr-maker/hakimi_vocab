@@ -6,6 +6,7 @@ import 'package:hakimi_vocab/models/vocab_models.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
+import 'package:hakimi_vocab/widgets/unboxing_ceremony_overlay.dart';
 
 class _FakeVocabRepository implements VocabRepository {
   _FakeVocabRepository({
@@ -347,7 +348,12 @@ void main() {
         initialTotalDays: 4,
         initialStreakDays: 2,
       );
-      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 120));
 
       // Stage 1: Fullscreen dark idle curtain with closed box and unlit top-left Gemini icon.
@@ -407,7 +413,12 @@ void main() {
         initialTotalDays: 7,
         initialStreakDays: 3,
       );
-      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 120));
 
       // Directly on minimalist home screen (no ceremony overlay, no legacy search/banner).
@@ -506,7 +517,12 @@ void main() {
         initialTotalDays: 2,
         initialStreakDays: 2,
       );
-      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 120));
 
       // Silent downward swipe anywhere on home opens OfflineDictSheet.
@@ -561,7 +577,12 @@ void main() {
         initialTotalDays: 5,
         initialStreakDays: 3,
       );
-      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 120));
 
       // Default collapsed state: narrow left handle without active dot, card hidden.
@@ -730,7 +751,12 @@ void main() {
         initialStreakDays: 4,
         initialCompletedPlans: [sameDayPlan, multiDayPlan],
       );
-      await tester.pumpWidget(HakimiVocabApp(repository: repo));
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 120));
 
       // Switch to Profile tab and inspect dedicated 星光足迹 card.
@@ -775,6 +801,46 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('累计 1 项'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'UnboxingCeremonyOverlay with enableVideo: false runs pure-code starlight fallback cleanly',
+    (WidgetTester tester) async {
+      var committed = 0;
+      var completed = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakimiTheme.darkTheme,
+          home: Scaffold(
+            body: UnboxingCeremonyOverlay(
+              isReplay: false,
+              enableVideo: false,
+              onCommitCheckIn: () async {
+                committed++;
+              },
+              onCompleted: () {
+                completed++;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(find.byKey(const Key('intro_video_layer')), findsNothing);
+      expect(find.byKey(const Key('unboxing_box_tap_target')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('unboxing_box_tap_target')));
+      await tester.pump(const Duration(milliseconds: 520));
+      expect(find.byKey(const Key('unboxing_hakimi_star_sprite')), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3300));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      expect(committed, 1);
+      expect(completed, 1);
     },
   );
 }

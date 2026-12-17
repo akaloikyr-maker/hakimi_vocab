@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
+import 'intro_video_layer.dart';
 
 /// Fullscreen 4-stage parcel unboxing check-in ceremony overlay:
 /// 1. Idle dark curtain: dim charcoal backdrop, sparse floating prismatic
@@ -26,6 +27,7 @@ class UnboxingCeremonyOverlay extends StatefulWidget {
     required this.isReplay,
     required this.onCommitCheckIn,
     required this.onCompleted,
+    this.enableVideo = true,
   });
 
   static const String closedBoxAsset = 'assets/images/box_closed.png';
@@ -42,6 +44,11 @@ class UnboxingCeremonyOverlay extends StatefulWidget {
   /// Invoked when the entire ceremony completes and the overlay can unmount.
   final VoidCallback onCompleted;
 
+  /// When `true` (default), cuts into fullscreen [IntroVideoLayer] playback
+  /// after the tap burst; falls back to the pure-code starlight ceremony when
+  /// `false` or if video initialization/playback fails.
+  final bool enableVideo;
+
   @override
   State<UnboxingCeremonyOverlay> createState() =>
       _UnboxingCeremonyOverlayState();
@@ -51,13 +58,22 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
     with TickerProviderStateMixin {
   late final AnimationController _idleController;
   late final AnimationController _ceremonyController;
+  late final AnimationController _videoBurstController;
+  late final AnimationController _videoFinaleController;
+  late final AnimationController _videoExitController;
 
   bool _started = false;
   bool _ignitionHapticFired = false;
   bool _checkInTriggered = false;
   bool _completionDispatched = false;
   bool _assetsPrecached = false;
+  bool _videoFallback = false;
+  bool _videoPlaying = false;
+  bool _videoFinaleStarted = false;
+  bool _videoExiting = false;
   Future<void>? _commitFuture;
+
+  bool get _useVideo => widget.enableVideo && !_videoFallback;
 
   @override
   void initState() {
@@ -73,6 +89,21 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
     )
       ..addListener(_handleCeremonyTick)
       ..addStatusListener(_handleCeremonyStatus);
+
+    _videoBurstController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    )..addListener(_handleVideoBurstTick);
+
+    _videoFinaleController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1550),
+    )..addListener(_handleVideoFinaleTick);
+
+    _videoExitController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 400),
+    )..addStatusListener(_handleVideoExitStatus);
   }
 
   @override
@@ -98,7 +129,40 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
       ..removeListener(_handleCeremonyTick)
       ..removeStatusListener(_handleCeremonyStatus)
       ..dispose();
+    _videoBurstController
+      ..removeListener(_handleVideoBurstTick)
+      ..dispose();
+    _videoFinaleController
+      ..removeListener(_handleVideoFinaleTick)
+      ..dispose();
+    _videoExitController
+      ..removeStatusListener(_handleVideoExitStatus)
+      ..dispose();
     super.dispose();
+  }
+
+  void _triggerCheckInOnce() {
+    if (_checkInTriggered) return;
+    _checkInTriggered = true;
+    if (!widget.isReplay) {
+      _commitFuture = widget.onCommitCheckIn();
+    }
+  }
+
+  Future<void> _finishAndNotifyCompleted() async {
+    if (_completionDispatched) return;
+    _completionDispatched = true;
+    _triggerCheckInOnce();
+
+    try {
+      await _commitFuture;
+    } catch (_) {
+      // Allow UI to continue cleanly even if storage throws unexpectedly.
+    }
+
+    if (mounted) {
+      widget.onCompleted();
+    }
   }
 
   void _startCeremony() {
@@ -107,7 +171,11 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
     setState(() {
       _started = true;
     });
-    _ceremonyController.forward(from: 0.0);
+    if (_useVideo) {
+      _videoBurstController.forward(from: 0.0);
+    } else {
+      _ceremonyController.forward(from: 0.0);
+    }
   }
 
   void _handleCeremonyTick() {
@@ -124,30 +192,77 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
     }
 
     if (!_checkInTriggered && t >= 0.80) {
-      _checkInTriggered = true;
-      if (!widget.isReplay) {
-        _commitFuture = widget.onCommitCheckIn();
-      }
+      _triggerCheckInOnce();
     }
   }
 
   Future<void> _handleCeremonyStatus(AnimationStatus status) async {
-    if (status != AnimationStatus.completed || _completionDispatched) return;
-    _completionDispatched = true;
+    if (status != AnimationStatus.completed) return;
+    await _finishAndNotifyCompleted();
+  }
 
-    if (!_checkInTriggered && !widget.isReplay) {
-      _checkInTriggered = true;
-      _commitFuture = widget.onCommitCheckIn();
+  void _handleVideoBurstTick() {
+    if (!_useVideo) return;
+    final p = _videoBurstController.value;
+    if (!_videoPlaying && p >= 0.30 && mounted) {
+      setState(() {
+        _videoPlaying = true;
+      });
     }
-
-    try {
-      await _commitFuture;
-    } catch (_) {
-      // Allow UI to continue cleanly even if storage throws unexpectedly.
+    if (p >= 0.85 && _idleController.isAnimating) {
+      _idleController.stop();
     }
+  }
 
-    if (mounted) {
-      widget.onCompleted();
+  void _handleVideoNearEnd() {
+    if (!_useVideo || _videoFinaleStarted || _videoExiting || !mounted) return;
+    setState(() {
+      _videoFinaleStarted = true;
+    });
+    _videoFinaleController.forward(from: 0.0);
+  }
+
+  void _handleVideoFinaleTick() {
+    if (!_useVideo || _ignitionHapticFired) return;
+    final finaleT = 0.40 + _videoFinaleController.value * 0.43;
+    if (finaleT >= 0.63) {
+      _ignitionHapticFired = true;
+      HapticFeedback.lightImpact();
+    }
+  }
+
+  void _handleVideoCompleted() {
+    if (!_useVideo || _videoExiting || _completionDispatched || !mounted) {
+      return;
+    }
+    _videoExiting = true;
+    _triggerCheckInOnce();
+    _videoExitController.forward(from: 0.0);
+  }
+
+  Future<void> _handleVideoExitStatus(AnimationStatus status) async {
+    if (status != AnimationStatus.completed) return;
+    await _finishAndNotifyCompleted();
+  }
+
+  void _handleVideoFallback() {
+    if (_videoFallback || _videoExiting || _completionDispatched || !mounted) {
+      return;
+    }
+    _videoBurstController.stop();
+    _videoFinaleController.stop();
+    setState(() {
+      _videoFallback = true;
+      _videoPlaying = false;
+      _videoFinaleStarted = false;
+    });
+    if (_started &&
+        !_ceremonyController.isAnimating &&
+        _ceremonyController.status != AnimationStatus.completed) {
+      if (!_idleController.isAnimating) {
+        _idleController.repeat();
+      }
+      _ceremonyController.forward(from: 0.0);
     }
   }
 
@@ -181,48 +296,83 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
           final badgeCenter = GeminiBadgeAnchor.center(topInset);
 
           return AnimatedBuilder(
-            animation: Listenable.merge([_idleController, _ceremonyController]),
+            animation: Listenable.merge([
+              _idleController,
+              _ceremonyController,
+              _videoBurstController,
+              _videoFinaleController,
+              _videoExitController,
+            ]),
             builder: (context, _) {
               final idle = _idleController.value;
-              final t = _started ? _ceremonyController.value : 0.0;
+              final useVideo = _useVideo;
+              final t = !useVideo && _started ? _ceremonyController.value : 0.0;
+              final burst =
+                  useVideo && _started ? _videoBurstController.value : 0.0;
+              final finaleT = useVideo && _videoFinaleStarted
+                  ? 0.40 + _videoFinaleController.value * 0.43
+                  : 0.0;
+              final activeFinaleT = useVideo ? finaleT : t;
 
-              // Stage 4 exit fade (t: 0.82 -> 1.00).
-              final exitProgress = t <= 0.82
-                  ? 0.0
-                  : Curves.easeInOutCubic.transform(
-                      ((t - 0.82) / 0.18).clamp(0.0, 1.0),
-                    );
+              // Stage 4 exit fade (pure-code: t 0.82 -> 1.00; video: 400ms).
+              final exitProgress = useVideo
+                  ? Curves.easeInOutCubic.transform(_videoExitController.value)
+                  : (t <= 0.82
+                      ? 0.0
+                      : Curves.easeInOutCubic.transform(
+                          ((t - 0.82) / 0.18).clamp(0.0, 1.0),
+                        ));
               final overlayOpacity = (1.0 - exitProgress).clamp(0.0, 1.0);
 
-              // Stage 2 whiteout veil opacity (t: 0.23 -> 0.38).
-              final veilOpacity = t <= 0.23
+              // Fullscreen video reveal after initial purple-white burst.
+              final videoOpacity = !useVideo || !_videoPlaying
+                  ? 0.0
+                  : Curves.easeOutCubic.transform(
+                      ((burst - 0.30) / 0.55).clamp(0.0, 1.0),
+                    );
+
+              // Stage 2 whiteout veil opacity (pure-code mode only).
+              final veilOpacity = useVideo || t <= 0.23
                   ? 0.0
                   : Curves.easeInOutCubic.transform(
                       ((t - 0.23) / 0.15).clamp(0.0, 1.0),
                     );
 
-              // Stage 1 dark stage fades cleanly once covered by `#F5F2FF`.
-              final darkStageVisible = veilOpacity < 0.995;
+              // Stage 1 dark stage fades cleanly once covered by veil or video.
+              final darkStageVisible =
+                  useVideo ? videoOpacity < 0.995 : veilOpacity < 0.995;
 
-              // Top-left Gemini badge ignition at t >= 0.63.
-              final badgeLit = t >= 0.63;
+              final boxT = useVideo
+                  ? (burst / 0.65).clamp(0.0, 1.0) * 0.16
+                  : t;
+
+              final painterT = !useVideo
+                  ? t
+                  : (!_started
+                      ? 0.0
+                      : (_videoFinaleStarted
+                          ? finaleT
+                          : (burst < 1.0 ? burst * 0.25 : 0.30)));
+
+              // Top-left Gemini badge ignition at activeFinaleT >= 0.63.
+              final badgeLit = activeFinaleT >= 0.63;
               double badgeScale = 1.0;
               double badgeGlow = badgeLit ? 1.25 : 0.0;
-              if (t >= 0.63 && t <= 0.78) {
-                final p = ((t - 0.63) / 0.15).clamp(0.0, 1.0);
+              if (activeFinaleT >= 0.63 && activeFinaleT <= 0.78) {
+                final p = ((activeFinaleT - 0.63) / 0.15).clamp(0.0, 1.0);
                 badgeScale = 1.0 + math.sin(p * math.pi) * 0.38;
                 badgeGlow = 1.25 + math.sin(p * math.pi) * 0.95;
               }
 
-              // Brand title `GeminiEL` + `@1Kyr0.` reveal (t: 0.48 -> 0.64) and hold.
-              final brandReveal = t <= 0.48
+              // Brand title `GeminiEL` + `@1Kyr0.` reveal (0.48 -> 0.64) and hold.
+              final brandReveal = activeFinaleT <= 0.48
                   ? 0.0
                   : Curves.easeOutCubic.transform(
-                      ((t - 0.48) / 0.16).clamp(0.0, 1.0),
+                      ((activeFinaleT - 0.48) / 0.16).clamp(0.0, 1.0),
                     );
-              final brandSheen = t <= 0.56
+              final brandSheen = activeFinaleT <= 0.56
                   ? 0.0
-                  : ((t - 0.56) / 0.24).clamp(0.0, 1.0);
+                  : ((activeFinaleT - 0.56) / 0.24).clamp(0.0, 1.0);
               final brandOpacity = (brandReveal * overlayOpacity).clamp(0.0, 1.0);
 
               return Opacity(
@@ -261,7 +411,9 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
                               phase: idle,
                               boxCenter: screenCenter,
                               boxRadius: boxCanvasSize * 0.34,
-                              fadeMultiplier: (1.0 - veilOpacity).clamp(0.0, 1.0),
+                              fadeMultiplier: (1.0 -
+                                      (useVideo ? videoOpacity : veilOpacity))
+                                  .clamp(0.0, 1.0),
                             ),
                           ),
                         ),
@@ -269,18 +421,35 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
                       // Closed parcel box (Stage 1 idle + Stage 2a initial squash/fade).
                       _buildClosedBoxLayer(
                         idle: idle,
-                        t: t,
+                        t: boxT,
                         boxCanvasSize: boxCanvasSize,
                         boxVerticalShift: boxVerticalShift,
                       ),
-                      // Hakimi leaping out holding Gemini Star (Stage 2b).
-                      if (t >= 0.08 && t <= 0.40)
+                      // Hakimi leaping out holding Gemini Star (pure-code Stage 2b).
+                      if (!useVideo && t >= 0.08 && t <= 0.40)
                         _buildHakimiLeapLayer(
                           t: t,
                           width: hakimiWidth,
                           height: hakimiHeight,
                         ),
                     ],
+
+                    // Layer 1.5: Silent pre-initialized fullscreen intro video.
+                    if (useVideo)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: !_videoPlaying,
+                          child: Opacity(
+                            opacity: videoOpacity,
+                            child: IntroVideoLayer(
+                              playing: _videoPlaying,
+                              onNearEnd: _handleVideoNearEnd,
+                              onCompleted: _handleVideoCompleted,
+                              onFallback: _handleVideoFallback,
+                            ),
+                          ),
+                        ),
+                      ),
 
                     // Layer 2: Soft starlight-lavender full-screen veil (`#F5F2FF`).
                     if (veilOpacity > 0)
@@ -308,6 +477,7 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
                                 opacity: brandReveal,
                                 child: _GeminiBrandFreezeFrame(
                                   sheenProgress: brandSheen,
+                                  overVideo: useVideo,
                                 ),
                               ),
                             ),
@@ -322,9 +492,10 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
                         child: CustomPaint(
                           size: size,
                           painter: _CeremonyLightPainter(
-                            t: t,
+                            t: painterT,
                             idlePhase: idle,
                             started: _started,
+                            videoMode: useVideo,
                             emblemCenter: emblemCenter,
                             heroStarOrigin: heroStarOrigin,
                             badgeCenter: badgeCenter,
@@ -512,9 +683,11 @@ class _UnboxingCeremonyOverlayState extends State<UnboxingCeremonyOverlay>
 class _GeminiBrandFreezeFrame extends StatelessWidget {
   const _GeminiBrandFreezeFrame({
     required this.sheenProgress,
+    this.overVideo = false,
   });
 
   final double sheenProgress;
+  final bool overVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -546,22 +719,32 @@ class _GeminiBrandFreezeFrame extends StatelessWidget {
                   style: titleBaseStyle.copyWith(
                     foreground: Paint()
                       ..style = PaintingStyle.stroke
-                      ..strokeWidth = 2.0
-                      ..color = const Color(0xFF7C3AED).withValues(alpha: 0.34),
+                      ..strokeWidth = overVideo ? 2.4 : 2.0
+                      ..color = overVideo
+                          ? const Color(0xFF1A0B3B).withValues(alpha: 0.65)
+                          : const Color(0xFF7C3AED).withValues(alpha: 0.34),
                     shadows: [
+                      if (overVideo)
+                        Shadow(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          blurRadius: 18,
+                          offset: const Offset(0, 3),
+                        ),
                       Shadow(
-                        color: const Color(0xFF7C3AED).withValues(alpha: 0.28),
-                        blurRadius: 20,
+                        color: const Color(0xFF7C3AED)
+                            .withValues(alpha: overVideo ? 0.55 : 0.28),
+                        blurRadius: overVideo ? 24 : 20,
                       ),
                       Shadow(
-                        color: const Color(0xFF38BDF8).withValues(alpha: 0.16),
+                        color: const Color(0xFF38BDF8)
+                            .withValues(alpha: overVideo ? 0.34 : 0.16),
                         blurRadius: 10,
                         offset: const Offset(0, 2),
                       ),
                     ],
                   ),
                 ),
-                // Primary purple-black metallic gradient fill with specular sheen.
+                // Primary metallic gradient fill with specular sheen.
                 ShaderMask(
                   blendMode: BlendMode.srcIn,
                   shaderCallback: (bounds) {
@@ -571,13 +754,21 @@ class _GeminiBrandFreezeFrame extends StatelessWidget {
                     return LinearGradient(
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
-                      colors: const [
-                        Color(0xFF0C0618),
-                        Color(0xFF281052),
-                        Color(0xFF7C3AED),
-                        Color(0xFF260E4E),
-                        Color(0xFF0D071A),
-                      ],
+                      colors: overVideo
+                          ? const [
+                              Color(0xFFF5F3FF),
+                              Color(0xFFE9D5FF),
+                              Color(0xFFFFFFFF),
+                              Color(0xFFC4B5FD),
+                              Color(0xFFE0F2FE),
+                            ]
+                          : const [
+                              Color(0xFF0C0618),
+                              Color(0xFF281052),
+                              Color(0xFF7C3AED),
+                              Color(0xFF260E4E),
+                              Color(0xFF0D071A),
+                            ],
                       stops: [
                         0.0,
                         leftStop,
@@ -599,10 +790,21 @@ class _GeminiBrandFreezeFrame extends StatelessWidget {
           Text(
             '@1Kyr0.',
             style: TextStyle(
-              color: const Color(0xFF3F335C).withValues(alpha: 0.78),
+              color: overVideo
+                  ? const Color(0xFFE9D5FF).withValues(alpha: 0.92)
+                  : const Color(0xFF3F335C).withValues(alpha: 0.78),
               fontSize: 13,
               fontWeight: FontWeight.w500,
               letterSpacing: 1.6,
+              shadows: overVideo
+                  ? [
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.62),
+                        blurRadius: 8,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : null,
             ),
           ),
         ],
@@ -760,6 +962,7 @@ class _CeremonyLightPainter extends CustomPainter {
     required this.t,
     required this.idlePhase,
     required this.started,
+    required this.videoMode,
     required this.emblemCenter,
     required this.heroStarOrigin,
     required this.badgeCenter,
@@ -768,6 +971,7 @@ class _CeremonyLightPainter extends CustomPainter {
   final double t;
   final double idlePhase;
   final bool started;
+  final bool videoMode;
   final Offset emblemCenter;
   final Offset heroStarOrigin;
   final Offset badgeCenter;
@@ -832,8 +1036,8 @@ class _CeremonyLightPainter extends CustomPainter {
       canvas.drawCircle(emblemCenter, 18.0 + eased * 140.0, ringPaint);
     }
 
-    // Stage 2b & 2c: glowing main Gemini star rising & expanding soft radial whiteout (t: 0.06 -> 0.40).
-    if (t >= 0.06 && t < 0.40) {
+    // Stage 2b & 2c: glowing main Gemini star rising & expanding soft radial whiteout (pure-code mode only).
+    if (!videoMode && t >= 0.06 && t < 0.40) {
       final riseP = Curves.easeOutCubic.transform(((t - 0.06) / 0.18).clamp(0.0, 1.0));
       final starPos = Offset.lerp(emblemCenter, heroStarOrigin, riseP)!;
 
@@ -1094,6 +1298,7 @@ class _CeremonyLightPainter extends CustomPainter {
     return oldDelegate.t != t ||
         oldDelegate.idlePhase != idlePhase ||
         oldDelegate.started != started ||
+        oldDelegate.videoMode != videoMode ||
         oldDelegate.emblemCenter != emblemCenter ||
         oldDelegate.heroStarOrigin != heroStarOrigin ||
         oldDelegate.badgeCenter != badgeCenter;

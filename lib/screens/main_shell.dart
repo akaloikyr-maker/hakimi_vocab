@@ -17,9 +17,11 @@ class MainShell extends StatefulWidget {
   const MainShell({
     super.key,
     required this.repository,
+    this.enableCeremonyVideo = true,
   });
 
   final VocabRepository repository;
+  final bool enableCeremonyVideo;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -173,6 +175,7 @@ class _MainShellState extends State<MainShell> {
               child: UnboxingCeremonyOverlay(
                 key: ValueKey<int>(_ceremonySessionId),
                 isReplay: _ceremonyIsReplay,
+                enableVideo: widget.enableCeremonyVideo,
                 onCommitCheckIn: _commitDailyCheckIn,
                 onCompleted: _handleCeremonyCompleted,
               ),

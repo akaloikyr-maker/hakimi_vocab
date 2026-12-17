@@ -22,9 +22,11 @@ class HakimiVocabApp extends StatelessWidget {
   const HakimiVocabApp({
     super.key,
     this.repository,
+    this.enableCeremonyVideo = true,
   });
 
   final VocabRepository? repository;
+  final bool enableCeremonyVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +35,10 @@ class HakimiVocabApp extends StatelessWidget {
       title: 'HakimiVocab',
       debugShowCheckedModeBanner: false,
       theme: HakimiTheme.darkTheme,
-      home: MainShell(repository: repo),
+      home: MainShell(
+        repository: repo,
+        enableCeremonyVideo: enableCeremonyVideo,
+      ),
     );
   }
 }

@@ -44,6 +44,7 @@ dependencies:
   open_filex: ^5.0.0
   file_picker: ^13.6.3
   package_info_plus: ^10.2.2
+  video_player: ^2.14.0
 
 dev_dependencies:
   flutter_test:
@@ -70,6 +71,7 @@ flutter:
   assets:
     - assets/db/vocab.db
     - assets/images/
+    - assets/videos/hakimi_intro.mp4
 
   fonts:
     - family: GeminiMagic
