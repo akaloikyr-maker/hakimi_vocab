@@ -429,6 +429,36 @@ enum BookSortMode {
   }
 }
 
+/// Persisted English pronunciation preference (`'us'` or `'uk'`).
+enum PronunciationAccent {
+  us('us', '美', '美音', 'en-US'),
+  uk('uk', '英', '英音', 'en-GB');
+
+  const PronunciationAccent(
+    this.storageKey,
+    this.shortLabel,
+    this.label,
+    this.ttsLanguage,
+  );
+
+  final String storageKey;
+  final String shortLabel;
+  final String label;
+  final String ttsLanguage;
+
+  PronunciationAccent get toggled => this == PronunciationAccent.us
+      ? PronunciationAccent.uk
+      : PronunciationAccent.us;
+
+  static PronunciationAccent fromStorageKey(String? raw) {
+    return switch (raw?.trim().toLowerCase()) {
+      'uk' => PronunciationAccent.uk,
+      'us' => PronunciationAccent.us,
+      _ => PronunciationAccent.us,
+    };
+  }
+}
+
 /// Unified persisted user preferences shared across Home, Books, Profile,
 /// and the upcoming study engine.
 class UserPreferences {
@@ -437,29 +467,35 @@ class UserPreferences {
     this.dailyNewGoal = defaultDailyNewGoal,
     this.dailyReviewCap = defaultDailyReviewCap,
     this.bookSortMode = defaultBookSortMode,
+    this.pronunciationAccent = defaultPronunciationAccent,
   });
 
   static const String defaultNickname = 'Hakimi 学习者';
   static const int defaultDailyNewGoal = 30;
   static const int defaultDailyReviewCap = 100;
   static const BookSortMode defaultBookSortMode = BookSortMode.highToLow;
+  static const PronunciationAccent defaultPronunciationAccent =
+      PronunciationAccent.us;
 
   final String nickname;
   final int dailyNewGoal;
   final int dailyReviewCap;
   final BookSortMode bookSortMode;
+  final PronunciationAccent pronunciationAccent;
 
   UserPreferences copyWith({
     String? nickname,
     int? dailyNewGoal,
     int? dailyReviewCap,
     BookSortMode? bookSortMode,
+    PronunciationAccent? pronunciationAccent,
   }) {
     return UserPreferences(
       nickname: nickname ?? this.nickname,
       dailyNewGoal: dailyNewGoal ?? this.dailyNewGoal,
       dailyReviewCap: dailyReviewCap ?? this.dailyReviewCap,
       bookSortMode: bookSortMode ?? this.bookSortMode,
+      pronunciationAccent: pronunciationAccent ?? this.pronunciationAccent,
     );
   }
 }

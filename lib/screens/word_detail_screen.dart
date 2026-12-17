@@ -8,9 +8,9 @@ import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/word_detail_content.dart';
 
-/// Full-page vocabulary detail screen hosting navigation chrome, top-right
-/// favorite toggle, scrolling container, and cross-word lookup navigation
-/// when tapping synonyms or cognate/derived word capsules.
+/// Full-page minimalist vocabulary detail screen hosting navigation chrome,
+/// single top-right favorite star toggle, persisted pronunciation accent
+/// switching, and cross-word lookup navigation for derived words & synonyms.
 class WordDetailScreen extends StatefulWidget {
   const WordDetailScreen({
     super.key,
@@ -18,6 +18,7 @@ class WordDetailScreen extends StatefulWidget {
     required this.repository,
     this.initialIsStarred,
     this.initialLearningStatus,
+    this.initialAccent,
     this.onSpeak,
     this.onStarChanged,
   });
@@ -26,6 +27,7 @@ class WordDetailScreen extends StatefulWidget {
   final VocabRepository repository;
   final bool? initialIsStarred;
   final WordLearningStatus? initialLearningStatus;
+  final PronunciationAccent? initialAccent;
   final WordSpeakCallback? onSpeak;
   final VoidCallback? onStarChanged;
 
@@ -35,7 +37,7 @@ class WordDetailScreen extends StatefulWidget {
 
 class _WordDetailScreenState extends State<WordDetailScreen> {
   late bool _isStarred;
-  late WordLearningStatus _learningStatus;
+  late PronunciationAccent _accent;
   bool _togglingStar = false;
   bool _navigatingRelated = false;
 
@@ -43,28 +45,54 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   void initState() {
     super.initState();
     _isStarred = widget.initialIsStarred ?? false;
-    _learningStatus =
-        widget.initialLearningStatus ?? WordLearningStatus.unlearned;
-    _loadWordProgress();
+    _accent =
+        widget.initialAccent ?? UserPreferences.defaultPronunciationAccent;
+    _loadInitialState();
+  }
+
+  Future<void> _loadInitialState() async {
+    await Future.wait([
+      _loadWordProgress(),
+      _loadPronunciationAccent(),
+    ]);
   }
 
   Future<void> _loadWordProgress() async {
     try {
       final progress = await widget.repository.getWordProgress(widget.entry.id);
       if (!mounted) return;
-      if (progress != null) {
+      setState(() {
+        _isStarred = progress?.isStarred ?? false;
+      });
+    } catch (_) {
+      // Keep initial fallback values if reading user progress fails.
+    }
+  }
+
+  Future<void> _loadPronunciationAccent() async {
+    try {
+      final accent = await widget.repository.getPronunciationAccent();
+      if (!mounted) return;
+      if (_accent != accent) {
         setState(() {
-          _isStarred = progress.isStarred;
-          _learningStatus = progress.status;
-        });
-      } else {
-        setState(() {
-          _isStarred = false;
-          _learningStatus = WordLearningStatus.unlearned;
+          _accent = accent;
         });
       }
     } catch (_) {
-      // Keep initial fallback values if reading user progress fails.
+      // Keep default/initial accent if reading preferences fails.
+    }
+  }
+
+  Future<void> _handleAccentChanged(PronunciationAccent nextAccent) async {
+    if (_accent == nextAccent) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _accent = nextAccent;
+    });
+    try {
+      await widget.repository.updatePronunciationAccent(nextAccent);
+    } catch (_) {
+      // Ignore transient preference write failure.
     }
   }
 
@@ -120,13 +148,14 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           builder: (_) => WordDetailScreen(
             entry: target,
             repository: widget.repository,
+            initialAccent: _accent,
             onSpeak: widget.onSpeak,
             onStarChanged: widget.onStarChanged,
           ),
         ),
       );
       if (!mounted) return;
-      await _loadWordProgress();
+      await _loadInitialState();
     } finally {
       _navigatingRelated = false;
     }
@@ -173,10 +202,8 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
                       ),
                       child: WordDetailContent(
                         entry: widget.entry,
-                        learningStatus: _learningStatus,
-                        isStarred: _isStarred,
-                        isTogglingStar: _togglingStar,
-                        onToggleStar: _handleToggleStar,
+                        accent: _accent,
+                        onAccentChanged: _handleAccentChanged,
                         onSpeak: _handleSpeak,
                         onWordTap: _handleRelatedWordTap,
                       ),
@@ -209,12 +236,12 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           const SizedBox(width: 2),
           const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
           const SizedBox(width: 8),
-          Expanded(
+          const Expanded(
             child: Text(
               '单词详情',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: HakimiColors.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.w600,

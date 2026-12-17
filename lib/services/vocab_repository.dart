@@ -159,6 +159,7 @@ class ProfileOverviewData {
     required this.dailyNewGoal,
     this.dailyReviewCap = UserPreferences.defaultDailyReviewCap,
     this.completedPlanCount = 0,
+    this.pronunciationAccent = UserPreferences.defaultPronunciationAccent,
   });
 
   final UserStudyStats userStats;
@@ -169,6 +170,7 @@ class ProfileOverviewData {
   final int dailyNewGoal;
   final int dailyReviewCap;
   final int completedPlanCount;
+  final PronunciationAccent pronunciationAccent;
 
   /// Remaining unlearned words in the active wordbook.
   int get remainingUnlearnedInCurrentBook {
@@ -210,6 +212,10 @@ abstract class VocabRepository {
   Future<BookSortMode> getBookSortMode();
 
   Future<void> updateBookSortMode(BookSortMode mode);
+
+  Future<PronunciationAccent> getPronunciationAccent();
+
+  Future<void> updatePronunciationAccent(PronunciationAccent accent);
 
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30});
 
@@ -391,6 +397,16 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<PronunciationAccent> getPronunciationAccent() {
+    return _db.getPronunciationAccent();
+  }
+
+  @override
+  Future<void> updatePronunciationAccent(PronunciationAccent accent) {
+    return _db.setPronunciationAccent(accent);
+  }
+
+  @override
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30}) {
     return _db.searchWords(query, limit: limit);
   }
@@ -446,6 +462,7 @@ class SqliteVocabRepository implements VocabRepository {
       dailyNewGoal: prefs.dailyNewGoal,
       dailyReviewCap: prefs.dailyReviewCap,
       completedPlanCount: results[4] as int,
+      pronunciationAccent: prefs.pronunciationAccent,
     );
   }
 

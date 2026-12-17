@@ -40,6 +40,7 @@ class DatabaseHelper {
   static const String _prefDailyNewGoal = 'hakimi_daily_new_goal';
   static const String _prefDailyReviewCap = 'hakimi_daily_review_cap';
   static const String _prefBookSortMode = 'hakimi_book_sort_mode';
+  static const String _prefPronunciationAccent = 'hakimi_pronunciation_accent';
 
   /// Default active wordbook ID bound on first launch.
   static const String defaultBookId = 'cet46_core';
@@ -56,6 +57,10 @@ class DatabaseHelper {
   /// Default wordbook sort mode.
   static const BookSortMode defaultBookSortMode =
       UserPreferences.defaultBookSortMode;
+
+  /// Default pronunciation accent preference (`'us'` or `'uk'`).
+  static const PronunciationAccent defaultPronunciationAccent =
+      UserPreferences.defaultPronunciationAccent;
 
   static const int _sqlChunkSize = 500;
 
@@ -1113,6 +1118,20 @@ class DatabaseHelper {
     await prefs.setString(_prefBookSortMode, mode.storageKey);
   }
 
+  /// Returns the persisted pronunciation accent, defaulting to [defaultPronunciationAccent].
+  Future<PronunciationAccent> getPronunciationAccent() async {
+    final prefs = await SharedPreferences.getInstance();
+    return PronunciationAccent.fromStorageKey(
+      prefs.getString(_prefPronunciationAccent),
+    );
+  }
+
+  /// Persists the pronunciation accent preference (`'us'` or `'uk'`).
+  Future<void> setPronunciationAccent(PronunciationAccent accent) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefPronunciationAccent, accent.storageKey);
+  }
+
   /// Reads all unified user preferences in one SharedPreferences lookup.
   Future<UserPreferences> getUserPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1120,6 +1139,7 @@ class DatabaseHelper {
     final rawNewGoal = prefs.getInt(_prefDailyNewGoal);
     final rawReviewCap = prefs.getInt(_prefDailyReviewCap);
     final rawSortMode = prefs.getString(_prefBookSortMode);
+    final rawAccent = prefs.getString(_prefPronunciationAccent);
 
     return UserPreferences(
       nickname: (rawNickname != null && rawNickname.isNotEmpty)
@@ -1132,6 +1152,7 @@ class DatabaseHelper {
           ? rawReviewCap.clamp(40, 1000)
           : defaultDailyReviewCap,
       bookSortMode: BookSortMode.fromStorageKey(rawSortMode),
+      pronunciationAccent: PronunciationAccent.fromStorageKey(rawAccent),
     );
   }
 

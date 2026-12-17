@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/hakimi_mascot.dart';
@@ -117,6 +118,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!mounted) return;
     await _loadOverview(silent: true);
     widget.onGoalUpdated();
+  }
+
+  Future<void> _handleSelectAccent(PronunciationAccent accent) async {
+    final current = _overview;
+    if (current == null || current.pronunciationAccent == accent) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _overview = ProfileOverviewData(
+        userStats: current.userStats,
+        metadata: current.metadata,
+        currentBook: current.currentBook,
+        currentBookProgress: current.currentBookProgress,
+        nickname: current.nickname,
+        dailyNewGoal: current.dailyNewGoal,
+        dailyReviewCap: current.dailyReviewCap,
+        completedPlanCount: current.completedPlanCount,
+        pronunciationAccent: accent,
+      );
+    });
+    await widget.repository.updatePronunciationAccent(accent);
+    if (!mounted) return;
+    await _loadOverview(silent: true);
   }
 
   Future<void> _openPlanHistory() async {
@@ -532,6 +555,40 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 14),
+              // Compact default pronunciation accent preference (US / UK).
+              StarryGlassCard(
+                key: const Key('profile_pronunciation_card'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 13,
+                ),
+                borderRadius: 20,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.volume_up_rounded,
+                      size: 18,
+                      color: HakimiColors.softLavender.withValues(alpha: 0.88),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        '默认发音',
+                        style: TextStyle(
+                          color: HakimiColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    _AccentSegmentedSwitch(
+                      selected: data.pronunciationAccent,
+                      onChanged: _handleSelectAccent,
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 16),
               // Offline database overview card.
               StarryGlassCard(
@@ -598,6 +655,77 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccentSegmentedSwitch extends StatelessWidget {
+  const _AccentSegmentedSwitch({
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final PronunciationAccent selected;
+  final ValueChanged<PronunciationAccent> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: HakimiColors.bgDeep.withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: HakimiColors.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildOption(
+            key: const Key('profile_accent_us_btn'),
+            accent: PronunciationAccent.us,
+          ),
+          _buildOption(
+            key: const Key('profile_accent_uk_btn'),
+            accent: PronunciationAccent.uk,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOption({
+    required Key key,
+    required PronunciationAccent accent,
+  }) {
+    final active = selected == accent;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: key,
+        onTap: () => onChanged(accent),
+        borderRadius: BorderRadius.circular(9),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: active
+                ? HakimiColors.primaryPurple.withValues(alpha: 0.24)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            accent.label,
+            style: TextStyle(
+              color: active
+                  ? HakimiColors.textPrimary
+                  : HakimiColors.textMuted,
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            ),
           ),
         ),
       ),

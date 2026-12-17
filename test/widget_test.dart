@@ -10,6 +10,7 @@ import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
 import 'package:hakimi_vocab/widgets/unboxing_ceremony_overlay.dart';
+import 'package:hakimi_vocab/widgets/word_detail_content.dart';
 
 class _FakeVocabRepository implements VocabRepository {
   _FakeVocabRepository({
@@ -167,7 +168,7 @@ class _FakeVocabRepository implements VocabRepository {
         word: 'abandon',
         wordLower: 'abandon',
         phoneticUk: 'əˈbændən',
-        phoneticUs: 'əˈbændən',
+        phoneticUs: 'əˈbændən_us',
         translation: 'v. 放弃；抛弃\nn. 放任',
         definition: 'give up completely; cease to support or look after',
         pos: 'v/n',
@@ -179,19 +180,27 @@ class _FakeVocabRepository implements VocabRepository {
         exchange: 'd:abandoned/p:abandoned/i:abandoning/3:abandons',
         sentences: [
           WordSentence(
-            en: 'They had to abandon the sinking ship.',
-            cn: '他们不得不弃船逃生。',
-            source: 'CET-4',
+            en: '...abandon everything quickly',
+            cn: '……迅速放弃一切',
           ),
           WordSentence(
             en: 'Never abandon hope even in the darkest night.',
             cn: '',
             source: '2022年考研真题',
           ),
+          WordSentence(
+            en: 'They had to abandon the sinking ship.',
+            cn: '他们不得不弃船逃生。',
+            source: 'CET-4',
+          ),
         ],
         phrases: [
+          WordPhrase(en: 'good abandon', cn: '好的放弃'),
+          WordPhrase(en: 'working abandon', cn: '工作放弃'),
           WordPhrase(en: 'abandon oneself to', cn: '沉溺于；纵情于'),
           WordPhrase(en: 'with abandon', cn: '放纵地；无拘无束地'),
+          WordPhrase(en: 'abandon the plan to', cn: '放弃做某事的计划'),
+          WordPhrase(en: 'in reckless abandon', cn: '肆无忌惮地'),
         ],
         synonyms: [
           WordSynonymGroup(
@@ -247,6 +256,8 @@ class _FakeVocabRepository implements VocabRepository {
   int _dailyNewGoal = UserPreferences.defaultDailyNewGoal;
   int _dailyReviewCap = UserPreferences.defaultDailyReviewCap;
   BookSortMode _bookSortMode = UserPreferences.defaultBookSortMode;
+  PronunciationAccent _pronunciationAccent =
+      UserPreferences.defaultPronunciationAccent;
   bool _checkedInToday;
   int _totalCheckedInDays;
   int _streakDays;
@@ -365,6 +376,7 @@ class _FakeVocabRepository implements VocabRepository {
       dailyNewGoal: _dailyNewGoal,
       dailyReviewCap: _dailyReviewCap,
       bookSortMode: _bookSortMode,
+      pronunciationAccent: _pronunciationAccent,
     );
   }
 
@@ -399,6 +411,15 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<void> updateBookSortMode(BookSortMode mode) async {
     _bookSortMode = mode;
+  }
+
+  @override
+  Future<PronunciationAccent> getPronunciationAccent() async =>
+      _pronunciationAccent;
+
+  @override
+  Future<void> updatePronunciationAccent(PronunciationAccent accent) async {
+    _pronunciationAccent = accent;
   }
 
   @override
@@ -492,6 +513,7 @@ class _FakeVocabRepository implements VocabRepository {
       dailyNewGoal: _dailyNewGoal,
       dailyReviewCap: _dailyReviewCap,
       completedPlanCount: _sortedCompletedPlans.length,
+      pronunciationAccent: _pronunciationAccent,
     );
   }
 
@@ -1132,6 +1154,18 @@ void main() {
         now: DateTime(2026, 12, 17),
       );
       expect(estimate, '2026年12月27日 学完');
+
+      // Verify compact pronunciation accent switcher persists selection.
+      await tester.ensureVisible(
+        find.byKey(const Key('profile_pronunciation_card')),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('默认发音'), findsOneWidget);
+      expect(await repo.getPronunciationAccent(), PronunciationAccent.us);
+
+      await tester.tap(find.byKey(const Key('profile_accent_uk_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(await repo.getPronunciationAccent(), PronunciationAccent.uk);
     },
   );
 
@@ -1205,7 +1239,7 @@ void main() {
   );
 
   testWidgets(
-    'WordDetailScreen renders full v3 fields, hides empty blocks, parses malformed JSON safely, toggles star, and navigates synonyms',
+    'WordDetailScreen renders minimalist flat headword, switchable single phonetic, curated phrases, bottom knowledge tabs, explanation modal, and hides empty blocks',
     (WidgetTester tester) async {
       // Verify safe fallback parsing for null & malformed JSON in WordEntry.fromMap.
       final malformedEntry = WordEntry.fromMap({
@@ -1233,10 +1267,52 @@ void main() {
       expect(malformedEntry.exchangeItems.length, 1);
       expect(malformedEntry.exchangeItems.first.label, '比较级');
 
+      // Verify phrase curation drops generic combos, typos, and redundant long glosses.
+      final curatedEnv = curateWordPhrases(
+        const [
+          WordPhrase(en: 'working environment', cn: '工作环境'),
+          WordPhrase(en: 'living environment', cn: '生活环境'),
+          WordPhrase(en: 'social environment', cn: '社会环境'),
+          WordPhrase(en: 'external environment', cn: '外部环境'),
+          WordPhrase(en: 'internal environment', cn: '内部环境'),
+          WordPhrase(en: 'network environment', cn: '网络环境'),
+          WordPhrase(en: 'good environment', cn: '良好的环境'),
+          WordPhrase(en: 'enviiironment typo', cn: '拼写错误词组'),
+          WordPhrase(
+            en: 'protect environment',
+            cn: '这是一个超级超级冗长并且没有任何简洁记忆价值的解释性超长句子用来测试自动过滤机制',
+          ),
+          WordPhrase(en: 'adapt to the environment', cn: '适应环境'),
+          WordPhrase(en: 'in a hostile environment', cn: '在恶劣环境中'),
+          WordPhrase(en: 'impact on the environment', cn: '对环境的影响'),
+          WordPhrase(en: 'protect the environment', cn: '保护环境'),
+        ],
+        'environment',
+      );
+      expect(curatedEnv.length, 4);
+      expect(
+        curatedEnv.map((p) => p.en),
+        containsAll([
+          'adapt to the environment',
+          'in a hostile environment',
+          'impact on the environment',
+          'protect the environment',
+        ]),
+      );
+      expect(
+        curatedEnv.any((p) => p.en == 'working environment'),
+        isFalse,
+      );
+      expect(
+        curatedEnv.any((p) => p.en == 'good environment'),
+        isFalse,
+      );
+
       final repo = _FakeVocabRepository(initiallyCheckedIn: true);
       repo._wordStatusById[102] = WordLearningStatus.learning;
       final abandon = (await repo.getWordByText('abandon'))!;
 
+      final spokenCalls = <(String, String)>[];
       var starChangedNotifications = 0;
       await tester.pumpWidget(
         MaterialApp(
@@ -1244,120 +1320,192 @@ void main() {
           home: WordDetailScreen(
             entry: abandon,
             repository: repo,
-            onSpeak: (_, {String language = 'en-US'}) async {},
+            onSpeak: (text, {String language = 'en-US'}) async {
+              spokenCalls.add((text, language));
+            },
             onStarChanged: () => starChangedNotifications++,
           ),
         ),
       );
       await tester.pump(const Duration(milliseconds: 150));
 
-      // Section 1: Headword, syllable, phonetics, exam tags, learning status badge.
+      // Flat headword: no card box, no exam tags, no learning status badge, no syllable box, no duplicate star button.
       expect(find.byKey(const Key('word_detail_headword')), findsOneWidget);
       expect(find.text('abandon'), findsOneWidget);
-      expect(find.text('a·ban·don'), findsOneWidget);
-      expect(find.byKey(const Key('word_detail_phonetic_uk')), findsOneWidget);
-      expect(find.byKey(const Key('word_detail_phonetic_us')), findsOneWidget);
-      expect(find.text('四级'), findsOneWidget);
-      expect(find.text('六级'), findsOneWidget);
-      expect(find.text('考研'), findsOneWidget);
-      expect(find.text('雅思'), findsOneWidget);
-      expect(find.text('学习中'), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_header_card')), findsNothing);
+      expect(find.byKey(const Key('word_detail_star_btn')), findsNothing);
+      expect(find.text('a·ban·don'), findsNothing);
+      expect(find.text('四级'), findsNothing);
+      expect(find.text('六级'), findsNothing);
+      expect(find.text('考研'), findsNothing);
+      expect(find.text('雅思'), findsNothing);
+      expect(find.text('学习中'), findsNothing);
+      expect(find.text('未学习'), findsNothing);
 
-      // Section 2: Core translation, English definition, and parsed exchange forms.
-      expect(find.textContaining('放弃；抛弃'), findsOneWidget);
-      expect(find.textContaining('give up completely'), findsOneWidget);
-      expect(find.text('过去式'), findsOneWidget);
-      expect(find.text('过去分词'), findsOneWidget);
-      expect(find.text('现在分词'), findsOneWidget);
-      expect(find.text('第三人称单数'), findsOneWidget);
-      expect(find.text('abandoning'), findsOneWidget);
-      expect(find.text('abandons'), findsOneWidget);
+      // Single phonetic row: defaults to US, tapping accent label switches & persists UK, tapping phonetic triggers TTS.
+      expect(find.text('美'), findsOneWidget);
+      expect(find.text('/əˈbændən_us/'), findsOneWidget);
 
-      // Toggle star button -> writes to repository & updates UI state.
-      expect(find.text('生词本'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('word_detail_star_btn')));
+      await tester.tap(find.byKey(const Key('word_detail_phonetic_speak')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(spokenCalls.last, ('abandon', 'en-US'));
+
+      await tester.tap(find.byKey(const Key('word_detail_accent_toggle')));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(find.text('已收藏'), findsOneWidget);
+      expect(find.text('英'), findsOneWidget);
+      expect(find.text('/əˈbændən/'), findsOneWidget);
+      expect(await repo.getPronunciationAccent(), PronunciationAccent.uk);
+
+      await tester.tap(find.byKey(const Key('word_detail_phonetic_speak')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(spokenCalls.last, ('abandon', 'en-GB'));
+
+      // Core Chinese translation line is visible right under phonetic.
+      expect(find.textContaining('放弃；抛弃'), findsOneWidget);
+
+      // Single top AppBar star button toggles favorite state & notifies listener.
+      await tester.tap(find.byKey(const Key('word_detail_appbar_star_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
       expect(starChangedNotifications, 1);
       expect(await repo.getNotebookWordIds([102]), contains(102));
 
-      // Scroll to verify rem_method, phrases, synonyms, rel_words, and sentences.
-      await tester.ensureVisible(
-        find.byKey(const Key('word_detail_rem_method_card')),
+      // Card 1 (Featured Sentence): picks the highest-quality bilingual sentence, not the truncated or EN-only one.
+      expect(
+        find.byKey(const Key('word_detail_featured_sentence_card')),
+        findsOneWidget,
       );
-      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('他们不得不弃船逃生。'), findsOneWidget);
+      expect(find.text('……迅速放弃一切'), findsNothing);
 
-      expect(find.byKey(const Key('word_detail_rem_method_card')), findsOneWidget);
+      // Card 2 (Bottom-tabbed Knowledge Card): defaults to curated phrases (top 3 shown, generics excluded).
+      expect(find.byKey(const Key('word_detail_knowledge_card')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_tab_phrases')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_tab_derived')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_tab_root')), findsOneWidget);
+      expect(find.byKey(const Key('word_detail_tab_synonyms')), findsOneWidget);
+
+      expect(find.text('good abandon'), findsNothing);
+      expect(find.text('working abandon'), findsNothing);
+      expect(find.text('abandon oneself to'), findsOneWidget);
+      expect(find.text('查看全部 4 条搭配 >'), findsOneWidget);
+
+      // Expand to view all 4 curated phrases.
+      await tester.tap(find.byKey(const Key('word_detail_phrases_toggle_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('收起搭配'), findsOneWidget);
+      expect(find.text('in reckless abandon'), findsOneWidget);
+
+      // Switch to 派生 tab: flat clickable derived word row + bottom exchange footnote.
+      await tester.tap(find.byKey(const Key('word_detail_tab_derived')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('word_detail_rel_abandoned')), findsOneWidget);
+      expect(
+        find.byKey(const Key('word_detail_exchange_footnote')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('过去式 abandoned'), findsOneWidget);
+
+      // Switch to 词根 tab: clean rem_method text.
+      await tester.tap(find.byKey(const Key('word_detail_tab_root')));
+      await tester.pump(const Duration(milliseconds: 150));
       expect(find.textContaining('不再控制'), findsOneWidget);
 
-      await tester.ensureVisible(
-        find.byKey(const Key('word_detail_phrases_card')),
-      );
+      // Switch to 近义 tab: flat clickable synonyms; absent word shows gentle toast.
+      await tester.tap(find.byKey(const Key('word_detail_tab_synonyms')));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(find.byKey(const Key('word_detail_phrases_card')), findsOneWidget);
-      expect(find.text('abandon oneself to'), findsOneWidget);
-      expect(find.text('沉溺于；纵情于'), findsOneWidget);
-
-      await tester.ensureVisible(
-        find.byKey(const Key('word_detail_synonyms_card')),
-      );
-      await tester.pump(const Duration(milliseconds: 150));
-
-      expect(find.byKey(const Key('word_detail_synonyms_card')), findsOneWidget);
-      expect(find.byKey(const Key('word_detail_rel_words_card')), findsOneWidget);
       expect(find.byKey(const Key('word_detail_synonym_desert')), findsOneWidget);
-      expect(find.byKey(const Key('word_detail_rel_abandoned')), findsOneWidget);
-
-      // Tapping an absent word shows a gentle toast without crashing.
-      await tester.ensureVisible(
+      expect(
         find.byKey(const Key('word_detail_synonym_forsake')),
+        findsOneWidget,
       );
+
       await tester.tap(find.byKey(const Key('word_detail_synonym_forsake')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.text('本地词库暂未收录「forsake」'), findsOneWidget);
 
-      // Scroll further to check bilingual & English-only real-exam sentences.
-      await tester.ensureVisible(
-        find.byKey(const Key('word_detail_sentences_card')),
-      );
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(find.byKey(const Key('word_detail_sentences_card')), findsOneWidget);
-      expect(
-        find.text('They had to abandon the sinking ship.'),
-        findsOneWidget,
-      );
-      expect(find.text('他们不得不弃船逃生。'), findsOneWidget);
-      expect(
-        find.text('Never abandon hope even in the darkest night.'),
-        findsOneWidget,
-      );
-      expect(find.text('2022年考研真题'), findsOneWidget);
+      // Tap Chinese meaning line -> opens Explanation & Sentences modal with PageView, EN definition, exchange, and 收起卡片.
+      await tester.tap(find.byKey(const Key('word_detail_meaning_line_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
 
-      // Ensure 'desert' synonym is visible and tap -> navigates to desert detail page,
-      // where empty sections (rem_method, phrases, synonyms, rel_words, sentences) are hidden.
-      await tester.ensureVisible(
-        find.byKey(const Key('word_detail_synonym_desert')),
+      expect(
+        find.byKey(const Key('word_detail_explanation_modal')),
+        findsOneWidget,
       );
-      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        find.byKey(const Key('word_detail_modal_sentence_pager')),
+        findsOneWidget,
+      );
+      expect(find.text('1/3'), findsOneWidget);
+      expect(find.textContaining('give up completely'), findsOneWidget);
+      expect(
+        find.byKey(const Key('word_detail_modal_exchange_wrap')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('word_detail_modal_close_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        find.byKey(const Key('word_detail_explanation_modal')),
+        findsNothing,
+      );
+
+      // Tap Card 1 expand icon -> also opens Explanation & Sentences modal.
+      await tester.tap(find.byKey(const Key('word_detail_sentence_expand_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        find.byKey(const Key('word_detail_explanation_modal')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('word_detail_modal_close_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+
+      // Tap 'desert' synonym -> navigates to desert detail page, where empty Card 1 & empty tabs are hidden.
       await tester.tap(find.byKey(const Key('word_detail_synonym_desert')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 
       expect(find.text('desert'), findsOneWidget);
-      expect(find.text('des·ert'), findsOneWidget);
-      expect(find.text('高考'), findsOneWidget);
-      expect(find.text('未学习'), findsOneWidget);
-      expect(find.byKey(const Key('word_detail_rem_method_card')), findsNothing);
-      expect(find.byKey(const Key('word_detail_phrases_card')), findsNothing);
-      expect(find.byKey(const Key('word_detail_synonyms_card')), findsNothing);
-      expect(find.byKey(const Key('word_detail_rel_words_card')), findsNothing);
-      expect(find.byKey(const Key('word_detail_sentences_card')), findsNothing);
+      expect(find.text('英'), findsOneWidget);
+      expect(find.text('/ˈdezət/'), findsOneWidget);
+      expect(
+        find.byKey(const Key('word_detail_featured_sentence_card')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('word_detail_tab_phrases')), findsNothing);
+      expect(find.byKey(const Key('word_detail_tab_root')), findsNothing);
+      expect(find.byKey(const Key('word_detail_tab_synonyms')), findsNothing);
+      expect(find.byKey(const Key('word_detail_tab_derived')), findsOneWidget);
 
       // Pop back to abandon detail page.
       await tester.tap(find.byKey(const Key('word_detail_back_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('abandon'), findsOneWidget);
+
+      // Verify single-phonetic fallback and v0.4.0 bottomActionBar reuse on WordDetailContent.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakimiTheme.darkTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WordDetailContent(
+                entry: malformedEntry,
+                accent: PronunciationAccent.uk,
+                bottomActionBar: const Text('下一词'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      // UK phonetic is missing -> automatically falls back to US phonetic.
+      expect(find.text('美'), findsOneWidget);
+      expect(find.text('/rɪˈzɪliənt/'), findsOneWidget);
+      expect(find.text('下一词'), findsOneWidget);
     },
   );
 
