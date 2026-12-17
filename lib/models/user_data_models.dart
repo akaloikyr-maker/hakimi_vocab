@@ -1,44 +1,104 @@
 /// Learning state persisted in `user_data.db` -> `word_progress.status`.
 enum WordLearningStatus {
-  unlearned('未学'),
-  learning('学习中'),
-  mastered('已掌握'),
-  slashed('已斩');
+  unlearned('未学', 'new'),
+  learning('学习中', 'learning'),
+  mastered('已掌握', 'mastered'),
+  slashed('已斩', 'slashed');
 
-  const WordLearningStatus(this.dbValue);
+  const WordLearningStatus(this.dbValue, this.engineCode);
 
+  /// Persisted Chinese label matching the existing SQLite `CHECK` constraint.
   final String dbValue;
 
+  /// Canonical engine state identifier (`new` / `learning` / `mastered` / `slashed`).
+  final String engineCode;
+
+  bool get isNew => this == WordLearningStatus.unlearned;
+
+  bool get isLearning => this == WordLearningStatus.learning;
+
+  bool get isMastered =>
+      this == WordLearningStatus.mastered || this == WordLearningStatus.slashed;
+
   static WordLearningStatus fromDbValue(String? value) {
-    return switch (value) {
-      '学习中' => WordLearningStatus.learning,
-      '已掌握' => WordLearningStatus.mastered,
-      '已斩' => WordLearningStatus.slashed,
+    return switch (value?.trim()) {
+      '学习中' || 'learning' => WordLearningStatus.learning,
+      '已掌握' || 'mastered' => WordLearningStatus.mastered,
+      '已斩' || 'slashed' => WordLearningStatus.slashed,
       _ => WordLearningStatus.unlearned,
     };
   }
 }
 
-/// Per-word FSRS scheduling and mastery progress (`word_progress` table).
+DateTime? _parseOptionalTimestamp(Object? raw) {
+  if (raw == null) return null;
+  if (raw is int) {
+    return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true);
+  }
+  if (raw is num) {
+    return DateTime.fromMillisecondsSinceEpoch(raw.toInt(), isUtc: true);
+  }
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) {
+      return DateTime.fromMillisecondsSinceEpoch(asInt, isUtc: true);
+    }
+    return DateTime.tryParse(trimmed);
+  }
+  return null;
+}
+
+/// Per-word spaced repetition scheduling and mastery progress (`word_progress` table).
 class WordProgress {
   const WordProgress({
     required this.wordId,
     this.stability = 0.0,
     this.difficulty = 0.0,
-    this.dueDate,
+    DateTime? dueDate,
+    DateTime? nextReviewAt,
     this.reps = 0,
-    this.lapses = 0,
+    int? lapses,
+    int? lapseCount,
+    this.stage = 0,
+    this.learnedDate,
+    this.lastReviewedAt,
     this.status = WordLearningStatus.unlearned,
     this.isStarred = false,
     required this.updatedAt,
-  });
+  })  : nextReviewAt = nextReviewAt ?? dueDate,
+        dueDate = dueDate ?? nextReviewAt,
+        lapseCount = lapseCount ?? lapses ?? 0,
+        lapses = lapses ?? lapseCount ?? 0;
 
   final int wordId;
   final double stability;
   final double difficulty;
+
+  /// Legacy ISO8601 mirror of [nextReviewAt], kept synchronized for backward compatibility.
   final DateTime? dueDate;
+
+  /// Scheduled next review timestamp (`next_review_at` in `word_progress`).
+  final DateTime? nextReviewAt;
+
   final int reps;
+
+  /// Legacy mirror of [lapseCount], kept synchronized for backward compatibility.
   final int lapses;
+
+  /// Cumulative forgot/lapse count (`lapse_count` in `word_progress`).
+  final int lapseCount;
+
+  /// Current spaced-repetition stage (`0` for unlearned, `1..9` for scheduled words).
+  final int stage;
+
+  /// Local calendar date (`YYYY-MM-DD`) when the word was first learned.
+  final String? learnedDate;
+
+  /// Timestamp of the most recent review submission (`last_reviewed_at`).
+  final DateTime? lastReviewedAt;
+
   final WordLearningStatus status;
   final bool isStarred;
   final DateTime updatedAt;
@@ -48,19 +108,40 @@ class WordProgress {
     double? difficulty,
     DateTime? dueDate,
     bool clearDueDate = false,
+    DateTime? nextReviewAt,
+    bool clearNextReviewAt = false,
     int? reps,
     int? lapses,
+    int? lapseCount,
+    int? stage,
+    String? learnedDate,
+    bool clearLearnedDate = false,
+    DateTime? lastReviewedAt,
+    bool clearLastReviewedAt = false,
     WordLearningStatus? status,
     bool? isStarred,
     DateTime? updatedAt,
   }) {
+    final shouldClearNext = clearNextReviewAt || clearDueDate;
+    final resolvedNextReview = shouldClearNext
+        ? null
+        : (nextReviewAt ?? dueDate ?? this.nextReviewAt);
+    final resolvedLapseCount = lapseCount ?? lapses ?? this.lapseCount;
     return WordProgress(
       wordId: wordId,
       stability: stability ?? this.stability,
       difficulty: difficulty ?? this.difficulty,
-      dueDate: clearDueDate ? null : (dueDate ?? this.dueDate),
+      dueDate: resolvedNextReview,
+      nextReviewAt: resolvedNextReview,
       reps: reps ?? this.reps,
-      lapses: lapses ?? this.lapses,
+      lapses: resolvedLapseCount,
+      lapseCount: resolvedLapseCount,
+      stage: stage ?? this.stage,
+      learnedDate:
+          clearLearnedDate ? null : (learnedDate ?? this.learnedDate),
+      lastReviewedAt: clearLastReviewedAt
+          ? null
+          : (lastReviewedAt ?? this.lastReviewedAt),
       status: status ?? this.status,
       isStarred: isStarred ?? this.isStarred,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -68,17 +149,34 @@ class WordProgress {
   }
 
   factory WordProgress.fromMap(Map<String, Object?> map) {
-    final dueRaw = map['due_date'] as String?;
+    final nextReview =
+        _parseOptionalTimestamp(map['next_review_at']) ??
+        _parseOptionalTimestamp(map['due_date']);
+    final lastReviewed = _parseOptionalTimestamp(map['last_reviewed_at']);
     final updatedRaw = map['updated_at'] as String?;
+    final rawLearnedDate = (map['learned_date'] as String?)?.trim();
+    final rawLapseCount = map['lapse_count'] as int?;
+    final rawLapses = map['lapses'] as int?;
+    final resolvedLapseCount =
+        rawLapseCount != null && (rawLapses == null || rawLapseCount >= rawLapses)
+            ? rawLapseCount
+            : (rawLapses ?? rawLapseCount ?? 0);
+
     return WordProgress(
       wordId: (map['word_id'] as int?) ?? 0,
       stability: ((map['stability'] as num?) ?? 0.0).toDouble(),
       difficulty: ((map['difficulty'] as num?) ?? 0.0).toDouble(),
-      dueDate: (dueRaw != null && dueRaw.isNotEmpty)
-          ? DateTime.tryParse(dueRaw)
-          : null,
+      dueDate: nextReview,
+      nextReviewAt: nextReview,
       reps: (map['reps'] as int?) ?? 0,
-      lapses: (map['lapses'] as int?) ?? 0,
+      lapses: resolvedLapseCount,
+      lapseCount: resolvedLapseCount,
+      stage: (map['stage'] as int?) ?? 0,
+      learnedDate:
+          (rawLearnedDate != null && rawLearnedDate.isNotEmpty)
+              ? rawLearnedDate
+              : null,
+      lastReviewedAt: lastReviewed,
       status: WordLearningStatus.fromDbValue(map['status'] as String?),
       isStarred: ((map['is_starred'] as int?) ?? 0) != 0,
       updatedAt: (updatedRaw != null ? DateTime.tryParse(updatedRaw) : null) ??
@@ -86,17 +184,25 @@ class WordProgress {
     );
   }
 
-  Map<String, Object?> toMap() => {
-        'word_id': wordId,
-        'stability': stability,
-        'difficulty': difficulty,
-        'due_date': dueDate?.toUtc().toIso8601String(),
-        'reps': reps,
-        'lapses': lapses,
-        'status': status.dbValue,
-        'is_starred': isStarred ? 1 : 0,
-        'updated_at': updatedAt.toUtc().toIso8601String(),
-      };
+  Map<String, Object?> toMap() {
+    final effectiveNext = nextReviewAt ?? dueDate;
+    return {
+      'word_id': wordId,
+      'stability': stability,
+      'difficulty': difficulty,
+      'due_date': effectiveNext?.toUtc().toIso8601String(),
+      'reps': reps,
+      'lapses': lapseCount,
+      'status': status.dbValue,
+      'is_starred': isStarred ? 1 : 0,
+      'updated_at': updatedAt.toUtc().toIso8601String(),
+      'stage': stage,
+      'next_review_at': effectiveNext?.toUtc().millisecondsSinceEpoch,
+      'learned_date': learnedDate,
+      'last_reviewed_at': lastReviewedAt?.toUtc().millisecondsSinceEpoch,
+      'lapse_count': lapseCount,
+    };
+  }
 }
 
 /// Daily check-in and learning statistics (`daily_logs` table).

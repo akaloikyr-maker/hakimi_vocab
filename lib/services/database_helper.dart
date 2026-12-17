@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -9,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import 'study_engine.dart';
 
 /// Singleton database service managing:
 /// 1. Read-only offline vocabulary database (`vocab.db`) copied from
@@ -30,7 +32,7 @@ class DatabaseHelper {
   static const int expectedVocabSchemaVersion = 3;
 
   /// SQLite schema version of `user_data.db`.
-  static const int userDbVersion = 2;
+  static const int userDbVersion = 3;
 
   static const String _prefVocabSchemaVersion = 'vocab_db_schema_version';
   static const String _prefVocabBuiltAt = 'vocab_db_built_at';
@@ -105,6 +107,7 @@ class DatabaseHelper {
       version: userDbVersion,
       onCreate: _onCreateUserDb,
       onUpgrade: _onUpgradeUserDb,
+      onOpen: _ensureWordProgressV3Schema,
     );
   }
 
@@ -254,7 +257,12 @@ class DatabaseHelper {
         status TEXT NOT NULL DEFAULT '未学'
           CHECK (status IN ('未学', '学习中', '已掌握', '已斩')),
         is_starred INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        stage INTEGER NOT NULL DEFAULT 0,
+        next_review_at INTEGER,
+        learned_date TEXT,
+        last_reviewed_at INTEGER,
+        lapse_count INTEGER NOT NULL DEFAULT 0
       )
     ''');
 
@@ -265,6 +273,14 @@ class DatabaseHelper {
     await db.execute(
       'CREATE INDEX idx_word_progress_starred '
       'ON word_progress(is_starred, updated_at)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_word_progress_review_queue '
+      'ON word_progress(status, next_review_at, stage)',
+    );
+    await db.execute(
+      'CREATE INDEX idx_word_progress_learned_date '
+      'ON word_progress(learned_date)',
     );
 
     await db.execute('''
@@ -309,6 +325,92 @@ class DatabaseHelper {
     if (oldVersion < 2) {
       await _createUserPlansTable(db);
     }
+    if (oldVersion < 3) {
+      await _ensureWordProgressV3Schema(db);
+    }
+  }
+
+  /// Non-destructively verifies and adds v0.4.0 spaced-repetition columns to
+  /// `word_progress` via `ALTER TABLE ADD COLUMN`, backfilling legacy rows
+  /// without ever dropping or recreating user tables.
+  Future<void> _ensureWordProgressV3Schema(Database db) async {
+    final tableInfo = await db.rawQuery('PRAGMA table_info(word_progress)');
+    if (tableInfo.isEmpty) return;
+
+    final existingCols = <String>{
+      for (final row in tableInfo)
+        if (row['name'] is String) (row['name'] as String).toLowerCase(),
+    };
+
+    var addedAnyColumn = false;
+    final requiredColumns = <String, String>{
+      'stage': 'INTEGER NOT NULL DEFAULT 0',
+      'next_review_at': 'INTEGER',
+      'learned_date': 'TEXT',
+      'last_reviewed_at': 'INTEGER',
+      'lapse_count': 'INTEGER NOT NULL DEFAULT 0',
+    };
+
+    for (final entry in requiredColumns.entries) {
+      if (!existingCols.contains(entry.key)) {
+        await db.execute(
+          'ALTER TABLE word_progress ADD COLUMN ${entry.key} ${entry.value}',
+        );
+        addedAnyColumn = true;
+      }
+    }
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_word_progress_review_queue '
+      'ON word_progress(status, next_review_at, stage)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_word_progress_learned_date '
+      'ON word_progress(learned_date)',
+    );
+
+    if (addedAnyColumn) {
+      await _backfillLegacyWordProgressRows(db);
+    }
+  }
+
+  Future<void> _backfillLegacyWordProgressRows(Database db) async {
+    await db.execute(
+      'UPDATE word_progress SET lapse_count = lapses '
+      'WHERE lapse_count = 0 AND lapses > 0',
+    );
+    await db.execute(
+      "UPDATE word_progress SET stage = 1 "
+      "WHERE status = '${WordLearningStatus.learning.dbValue}' AND stage = 0",
+    );
+    await db.execute(
+      "UPDATE word_progress SET stage = ${SpacedRepetitionScheduler.masteredStageThreshold} "
+      "WHERE status IN ('${WordLearningStatus.mastered.dbValue}', '${WordLearningStatus.slashed.dbValue}') "
+      "AND stage = 0",
+    );
+
+    final legacyDueRows = await db.query(
+      'word_progress',
+      columns: ['word_id', 'due_date'],
+      where: 'due_date IS NOT NULL AND next_review_at IS NULL',
+    );
+    if (legacyDueRows.isEmpty) return;
+
+    final batch = db.batch();
+    for (final row in legacyDueRows) {
+      final wordId = row['word_id'] as int?;
+      final dueRaw = row['due_date'] as String?;
+      if (wordId == null || dueRaw == null || dueRaw.trim().isEmpty) continue;
+      final parsed = DateTime.tryParse(dueRaw.trim());
+      if (parsed == null) continue;
+      batch.update(
+        'word_progress',
+        {'next_review_at': parsed.toUtc().millisecondsSinceEpoch},
+        where: 'word_id = ?',
+        whereArgs: [wordId],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<void> _createUserPlansTable(Database db) async {
@@ -630,21 +732,376 @@ class DatabaseHelper {
     await upsertWordProgress(updated);
   }
 
-  /// Queries words currently in `'学习中'` state whose `due_date <= now`.
+  /// Fetches random words from [bookId] with non-empty translations for
+  /// offline 4-option distractor backfilling.
+  Future<List<WordEntry>> getRandomBookWords(
+    String bookId, {
+    int limit = 60,
+  }) async {
+    if (limit <= 0) return const [];
+    final db = await vocabDatabase;
+    final rows = await db.rawQuery(
+      '''
+      SELECT w.*, bw.word_rank
+      FROM book_words bw
+      INNER JOIN words w ON w.id = bw.word_id
+      WHERE bw.book_id = ?
+        AND (w.translation != '' OR w.definition != '')
+      ORDER BY RANDOM()
+      LIMIT ?
+      ''',
+      [bookId, limit],
+    );
+    return rows.map(WordEntry.fromMap).toList(growable: false);
+  }
+
+  /// Queries words currently in `'学习中'` or `'已掌握'` state whose
+  /// `next_review_at` is due today (`< tomorrow 00:00`) and not newly learned today,
+  /// ordered by most overdue first then lowest stage first.
   Future<List<WordProgress>> getDueWordProgress({
     DateTime? now,
     int? limit,
   }) async {
     final db = await userDatabase;
-    final cutoff = (now ?? DateTime.now()).toUtc().toIso8601String();
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final tomorrowMidnightMs = SpacedRepetitionScheduler
+        .nextMidnightAfterDays(effectiveNow, 1)
+        .toUtc()
+        .millisecondsSinceEpoch;
     final rows = await db.query(
       'word_progress',
-      where: 'status = ? AND due_date IS NOT NULL AND due_date <= ?',
-      whereArgs: [WordLearningStatus.learning.dbValue, cutoff],
-      orderBy: 'due_date ASC',
+      where: 'status IN (?, ?) '
+          'AND next_review_at IS NOT NULL '
+          'AND next_review_at < ? '
+          'AND (learned_date IS NULL OR learned_date != ?)',
+      whereArgs: [
+        WordLearningStatus.learning.dbValue,
+        WordLearningStatus.mastered.dbValue,
+        tomorrowMidnightMs,
+        todayStr,
+      ],
+      orderBy: 'next_review_at ASC, stage ASC, word_id ASC',
       limit: limit,
     );
     return rows.map(WordProgress.fromMap).toList(growable: false);
+  }
+
+  /// Fetches today's remaining new-word learning queue for [bookId] in `word_rank`
+  /// order after deducting words already learned today in [bookId], together with
+  /// a same-book fallback distractor pool.
+  Future<LearnQueueBatch> fetchTodayLearnQueue(
+    String bookId,
+    int dailyNewGoal, {
+    DateTime? now,
+    int fallbackPoolSize = 60,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final safeGoal = math.max(0, dailyNewGoal);
+    final allBookWordIds = await getBookWordIds(bookId);
+    if (allBookWordIds.isEmpty) {
+      return LearnQueueBatch(
+        bookId: bookId,
+        dailyNewGoal: safeGoal,
+        learnedTodayInBook: 0,
+        remainingGoalCount: safeGoal,
+        words: const [],
+        fallbackDistractorPool: const [],
+      );
+    }
+
+    final progressMap = await getWordProgressMap(allBookWordIds);
+    var learnedTodayInBook = 0;
+    for (final id in allBookWordIds) {
+      final progress = progressMap[id];
+      if (progress != null &&
+          progress.status != WordLearningStatus.unlearned &&
+          progress.learnedDate == todayStr) {
+        learnedTodayInBook++;
+      }
+    }
+
+    final remainingGoalCount = math.max(0, safeGoal - learnedTodayInBook);
+    final targetIds = <int>[];
+    if (remainingGoalCount > 0) {
+      for (final id in allBookWordIds) {
+        final progress = progressMap[id];
+        if (progress == null ||
+            progress.status == WordLearningStatus.unlearned) {
+          targetIds.add(id);
+          if (targetIds.length >= remainingGoalCount) break;
+        }
+      }
+    }
+
+    final words = await getWordsByIds(targetIds);
+    final fallbackPool = words.isEmpty
+        ? const <WordEntry>[]
+        : await getRandomBookWords(bookId, limit: fallbackPoolSize);
+
+    return LearnQueueBatch(
+      bookId: bookId,
+      dailyNewGoal: safeGoal,
+      learnedTodayInBook: learnedTodayInBook,
+      remainingGoalCount: remainingGoalCount,
+      words: List<WordEntry>.unmodifiable(words),
+      fallbackDistractorPool: List<WordEntry>.unmodifiable(fallbackPool),
+    );
+  }
+
+  /// Fetches today's due review queue for [bookId], excluding words newly learned
+  /// today, strictly ordered by most overdue first then lowest stage first, and
+  /// truncated by [dailyReviewCap] (accounting for reviews already completed today).
+  Future<ReviewQueueBatch> fetchTodayReviewQueue(
+    String bookId,
+    int dailyReviewCap, {
+    DateTime? now,
+    int fallbackPoolSize = 40,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final safeCap = math.max(0, dailyReviewCap);
+    final allBookWordIds = await getBookWordIds(bookId);
+    final todayLog = await getDailyLog(todayStr);
+    final reviewedTodayCount = todayLog?.reviewCount ?? 0;
+
+    if (allBookWordIds.isEmpty) {
+      return ReviewQueueBatch(
+        bookId: bookId,
+        dailyReviewCap: safeCap,
+        reviewedTodayCount: reviewedTodayCount,
+        totalDueCount: 0,
+        items: const [],
+        deferredCount: 0,
+      );
+    }
+
+    final progressMap = await getWordProgressMap(allBookWordIds);
+    final prioritized = SpacedRepetitionScheduler.prioritizeDueReviews(
+      progressMap.values,
+      now: effectiveNow,
+      dailyReviewCap: safeCap,
+      alreadyReviewedToday: reviewedTodayCount,
+    );
+
+    final selectedIds = prioritized.items
+        .map((p) => p.wordId)
+        .toList(growable: false);
+    final fetchedWords = await getWordsByIds(selectedIds);
+    final wordsById = <int, WordEntry>{
+      for (final entry in fetchedWords) entry.id: entry,
+    };
+
+    final queueItems = <ReviewQueueItem>[
+      for (final progress in prioritized.items)
+        if (wordsById.containsKey(progress.wordId))
+          ReviewQueueItem(
+            word: wordsById[progress.wordId]!,
+            progress: progress,
+          ),
+    ];
+
+    final fallbackPool = queueItems.isEmpty
+        ? const <WordEntry>[]
+        : await getRandomBookWords(bookId, limit: fallbackPoolSize);
+
+    return ReviewQueueBatch(
+      bookId: bookId,
+      dailyReviewCap: safeCap,
+      reviewedTodayCount: reviewedTodayCount,
+      totalDueCount: prioritized.totalDueCount,
+      items: List<ReviewQueueItem>.unmodifiable(queueItems),
+      deferredCount: prioritized.deferredCount,
+      fallbackDistractorPool: List<WordEntry>.unmodifiable(fallbackPool),
+    );
+  }
+
+  /// Persists completion of a newly learned word (Stage 3 cleared):
+  /// sets `status = learning`, `stage = 1`, `next_review_at = tomorrow 00:00`,
+  /// `learned_date = today`, and updates `daily_logs` compatibly with check-ins.
+  Future<WordProgress> completeNewWordLearn(
+    int wordId, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final dailyNewGoal = await getDailyNewGoal();
+    final db = await userDatabase;
+
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'word_progress',
+        where: 'word_id = ?',
+        whereArgs: [wordId],
+        limit: 1,
+      );
+      final existing = rows.isEmpty ? null : WordProgress.fromMap(rows.first);
+      final wasUnlearned =
+          existing == null || existing.status == WordLearningStatus.unlearned;
+
+      final updated = SpacedRepetitionScheduler.completeNewWord(
+        wordId: wordId,
+        existing: existing,
+        now: effectiveNow,
+      );
+      await txn.insert(
+        'word_progress',
+        updated.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      if (wasUnlearned) {
+        await _incrementDailyLogInTxn(
+          txn,
+          todayStr,
+          addNew: 1,
+          dailyNewGoal: dailyNewGoal,
+        );
+      }
+
+      return updated;
+    });
+  }
+
+  /// Persists one-tap mastery ("太简单 / 斩掉"):
+  /// sets `status = mastered`, `stage = 6`, `next_review_at = +30 days 00:00`,
+  /// and synchronizes `daily_logs` counters and check-in compatibility.
+  Future<WordProgress> markWordMastered(
+    int wordId, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final dailyNewGoal = await getDailyNewGoal();
+    final db = await userDatabase;
+
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'word_progress',
+        where: 'word_id = ?',
+        whereArgs: [wordId],
+        limit: 1,
+      );
+      final existing = rows.isEmpty ? null : WordProgress.fromMap(rows.first);
+      final wasUnlearned =
+          existing == null || existing.status == WordLearningStatus.unlearned;
+      final wasDueReview = existing != null &&
+          SpacedRepetitionScheduler.isDueForReview(existing, now: effectiveNow);
+
+      final updated = SpacedRepetitionScheduler.markMastered(
+        wordId: wordId,
+        existing: existing,
+        now: effectiveNow,
+      );
+      await txn.insert(
+        'word_progress',
+        updated.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      if (wasUnlearned) {
+        await _incrementDailyLogInTxn(
+          txn,
+          todayStr,
+          addNew: 1,
+          dailyNewGoal: dailyNewGoal,
+        );
+      } else if (wasDueReview) {
+        await _incrementDailyLogInTxn(
+          txn,
+          todayStr,
+          addReview: 1,
+          dailyNewGoal: dailyNewGoal,
+        );
+      }
+
+      return updated;
+    });
+  }
+
+  /// Persists a spaced-repetition review rating (`know` / `vague` / `forgot`)
+  /// and updates `daily_logs.review_count` atomically.
+  Future<ReviewScheduleOutcome> submitWordReview(
+    int wordId,
+    ReviewRating rating, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final dailyNewGoal = await getDailyNewGoal();
+    final db = await userDatabase;
+
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'word_progress',
+        where: 'word_id = ?',
+        whereArgs: [wordId],
+        limit: 1,
+      );
+      final existing = rows.isNotEmpty
+          ? WordProgress.fromMap(rows.first)
+          : WordProgress(
+              wordId: wordId,
+              stage: SpacedRepetitionScheduler.minStage,
+              status: WordLearningStatus.learning,
+              updatedAt: effectiveNow.toUtc(),
+            );
+
+      final outcome = SpacedRepetitionScheduler.scheduleReview(
+        current: existing,
+        rating: rating,
+        now: effectiveNow,
+      );
+      await txn.insert(
+        'word_progress',
+        outcome.progress.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      await _incrementDailyLogInTxn(
+        txn,
+        todayStr,
+        addReview: 1,
+        dailyNewGoal: dailyNewGoal,
+      );
+
+      return outcome;
+    });
+  }
+
+  Future<DailyLog> _incrementDailyLogInTxn(
+    Transaction txn,
+    String dateStr, {
+    int addNew = 0,
+    int addReview = 0,
+    required int dailyNewGoal,
+  }) async {
+    final rows = await txn.query(
+      'daily_logs',
+      where: 'date_str = ?',
+      whereArgs: [dateStr],
+      limit: 1,
+    );
+    final existing = rows.isEmpty
+        ? DailyLog(dateStr: dateStr)
+        : DailyLog.fromMap(rows.first);
+    final nextNewCount = existing.newCount + addNew;
+    final nextReviewCount = existing.reviewCount + addReview;
+    final nextGoalReached =
+        existing.goalReached || (dailyNewGoal > 0 && nextNewCount >= dailyNewGoal);
+    final updated = existing.copyWith(
+      newCount: nextNewCount,
+      reviewCount: nextReviewCount,
+      checkedIn: true,
+      goalReached: nextGoalReached,
+    );
+    await txn.insert(
+      'daily_logs',
+      updated.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return updated;
   }
 
   Future<List<int>> getStarredWordIds({int? limit, int offset = 0}) async {
@@ -1156,7 +1613,8 @@ class DatabaseHelper {
     );
   }
 
-  /// Counts words in [bookId] currently due for review (`status = '学习中'` and `due_date <= now`).
+  /// Counts words in [bookId] currently due for review (`status IN ('学习中', '已掌握')`,
+  /// `next_review_at < tomorrow 00:00`, and not newly learned today).
   Future<int> getDueReviewCountForBook(String bookId, {DateTime? now}) async {
     final bookWordIds = await getBookWordIds(bookId);
     if (bookWordIds.isEmpty) return 0;

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hakimi_vocab/main.dart';
@@ -7,8 +9,10 @@ import 'package:hakimi_vocab/screens/books_screen.dart';
 import 'package:hakimi_vocab/screens/profile_screen.dart';
 import 'package:hakimi_vocab/screens/word_detail_screen.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
+import 'package:hakimi_vocab/services/study_engine.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
+import 'package:hakimi_vocab/widgets/scrambled_spelling_view.dart';
 import 'package:hakimi_vocab/widgets/unboxing_ceremony_overlay.dart';
 import 'package:hakimi_vocab/widgets/word_detail_content.dart';
 
@@ -19,9 +23,19 @@ class _FakeVocabRepository implements VocabRepository {
     int initialStreakDays = 0,
     UserPlan? initialActivePlan,
     List<UserPlan> initialCompletedPlans = const [],
+    List<WordEntry>? customDictionary,
+    Map<int, WordProgress>? initialWordProgress,
+    int? initialDailyNewGoal,
+    int initialTodayNewCount = 4,
+    int initialTodayReviewCount = 6,
+    this.useDynamicStudyStats = false,
   })  : _checkedInToday = initiallyCheckedIn,
         _totalCheckedInDays = initialTotalDays,
-        _streakDays = initialStreakDays {
+        _streakDays = initialStreakDays,
+        _dailyNewGoal =
+            initialDailyNewGoal ?? UserPreferences.defaultDailyNewGoal,
+        _todayNewCount = initialTodayNewCount,
+        _todayReviewCount = initialTodayReviewCount {
     if (initialActivePlan != null) {
       _plans.add(initialActivePlan);
     }
@@ -30,6 +44,15 @@ class _FakeVocabRepository implements VocabRepository {
       final id = plan.id ?? 0;
       if (id >= _nextPlanId) {
         _nextPlanId = id + 1;
+      }
+    }
+    if (initialWordProgress != null) {
+      _wordProgressById.addAll(initialWordProgress);
+      for (final entry in initialWordProgress.entries) {
+        _wordStatusById[entry.key] = entry.value.status;
+        if (entry.value.isStarred) {
+          _notebookIds.add(entry.key);
+        }
       }
     }
     _books = const [
@@ -134,7 +157,7 @@ class _FakeVocabRepository implements VocabRepository {
       ),
     };
 
-    _dictionary = const [
+    _dictionary = customDictionary ?? const [
       WordEntry(
         id: 101,
         word: 'serendipity',
@@ -253,7 +276,7 @@ class _FakeVocabRepository implements VocabRepository {
 
   String _selectedBookId = DatabaseHelper.defaultBookId;
   String _nickname = UserPreferences.defaultNickname;
-  int _dailyNewGoal = UserPreferences.defaultDailyNewGoal;
+  int _dailyNewGoal;
   int _dailyReviewCap = UserPreferences.defaultDailyReviewCap;
   BookSortMode _bookSortMode = UserPreferences.defaultBookSortMode;
   PronunciationAccent _pronunciationAccent =
@@ -263,9 +286,14 @@ class _FakeVocabRepository implements VocabRepository {
   int _streakDays;
   int checkInCalls = 0;
   final Set<int> _notebookIds = <int>{};
-  final Map<int, WordLearningStatus> _wordStatusById = <int, WordLearningStatus>{};
+  final Map<int, WordLearningStatus> _wordStatusById =
+      <int, WordLearningStatus>{};
+  final Map<int, WordProgress> _wordProgressById = <int, WordProgress>{};
   final List<UserPlan> _plans = <UserPlan>[];
   int _nextPlanId = 1;
+  int _todayNewCount;
+  int _todayReviewCount;
+  final bool useDynamicStudyStats;
 
   UserPlan? get _currentActivePlan {
     final active = _plans.where((p) => !p.isCompleted).toList(growable: false);
@@ -300,27 +328,51 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<HomeDashboardData> loadHomeDashboard() async {
     final book = _activeBook;
-    final progress = _bookProgressById[book.id] ??
-        BookProgressStats(
-          bookId: book.id,
-          totalWords: book.wordCount,
-          unlearnedCount: book.wordCount - 128,
-          learningCount: 16,
-          masteredCount: 112,
-          slashedCount: 0,
-        );
+    final dynamicLearning = _wordProgressById.values
+        .where((p) => p.status == WordLearningStatus.learning)
+        .length;
+    final dynamicMastered = _wordProgressById.values
+        .where((p) => p.status.isMastered)
+        .length;
+    final progress = useDynamicStudyStats
+        ? BookProgressStats(
+            bookId: book.id,
+            totalWords: _dictionary.length,
+            unlearnedCount:
+                math.max(0, _dictionary.length - dynamicLearning - dynamicMastered),
+            learningCount: dynamicLearning,
+            masteredCount: dynamicMastered,
+            slashedCount: 0,
+          )
+        : (_bookProgressById[book.id] ??
+            BookProgressStats(
+              bookId: book.id,
+              totalWords: book.wordCount,
+              unlearnedCount: book.wordCount - 128,
+              learningCount: 16,
+              masteredCount: 112,
+              slashedCount: 0,
+            ));
+    final dueCount = useDynamicStudyStats
+        ? SpacedRepetitionScheduler.prioritizeDueReviews(
+            _wordProgressById.values,
+            now: DateTime.now(),
+            dailyReviewCap: _dailyReviewCap,
+            alreadyReviewedToday: _todayReviewCount,
+          ).totalDueCount
+        : 12;
     return HomeDashboardData(
       currentBook: book,
       bookProgress: progress,
-      dueReviewCount: 12,
+      dueReviewCount: dueCount,
       dailyNewGoal: _dailyNewGoal,
       dailyReviewCap: _dailyReviewCap,
       nickname: _nickname,
       todayLog: DailyLog(
         dateStr: '2026-12-16',
         checkedIn: _checkedInToday,
-        newCount: 4,
-        reviewCount: 6,
+        newCount: _todayNewCount,
+        reviewCount: _todayReviewCount,
       ),
       checkedInStreak: _streakDays,
       totalCheckedInDays: _totalCheckedInDays,
@@ -456,7 +508,11 @@ class _FakeVocabRepository implements VocabRepository {
 
   @override
   Future<WordProgress?> getWordProgress(int wordId) async {
+    final existing = _wordProgressById[wordId];
     final isStarred = _notebookIds.contains(wordId);
+    if (existing != null) {
+      return existing.copyWith(isStarred: isStarred);
+    }
     final status = _wordStatusById[wordId] ?? WordLearningStatus.unlearned;
     if (!isStarred && status == WordLearningStatus.unlearned) {
       return null;
@@ -490,13 +546,19 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<ProfileOverviewData> loadProfileOverview() async {
     final activeBook = _activeBook;
+    final dynamicLearning = _wordProgressById.values
+        .where((p) => p.status == WordLearningStatus.learning)
+        .length;
+    final dynamicMastered = _wordProgressById.values
+        .where((p) => p.status.isMastered)
+        .length;
     return ProfileOverviewData(
       userStats: UserStudyStats(
         checkedInStreak: _streakDays,
         totalCheckedInDays: _totalCheckedInDays,
-        masteredCount: 112,
+        masteredCount: useDynamicStudyStats ? dynamicMastered : 112,
         slashedCount: 0,
-        learningCount: 16,
+        learningCount: useDynamicStudyStats ? dynamicLearning : 16,
         notebookCount: _notebookIds.length,
       ),
       metadata: const VocabMetadata(
@@ -578,6 +640,137 @@ class _FakeVocabRepository implements VocabRepository {
   @override
   Future<void> deleteCompletedPlan(int planId) async {
     _plans.removeWhere((p) => p.id == planId && p.isCompleted);
+  }
+
+  @override
+  Future<LearnQueueBatch> fetchTodayLearnQueue(
+    String bookId,
+    int dailyNewGoal, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = SpacedRepetitionScheduler.formatCalendarDate(effectiveNow);
+    final learnedToday = _wordProgressById.values
+        .where(
+          (p) =>
+              p.status != WordLearningStatus.unlearned &&
+              p.learnedDate == todayStr,
+        )
+        .length;
+    final remaining =
+        dailyNewGoal > learnedToday ? dailyNewGoal - learnedToday : 0;
+    final unlearned = _dictionary
+        .where((w) {
+          final p = _wordProgressById[w.id];
+          return p == null || p.status == WordLearningStatus.unlearned;
+        })
+        .take(remaining)
+        .toList(growable: false);
+    return LearnQueueBatch(
+      bookId: bookId,
+      dailyNewGoal: dailyNewGoal,
+      learnedTodayInBook: learnedToday,
+      remainingGoalCount: remaining,
+      words: unlearned,
+      fallbackDistractorPool: _dictionary,
+    );
+  }
+
+  @override
+  Future<ReviewQueueBatch> fetchTodayReviewQueue(
+    String bookId,
+    int dailyReviewCap, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final batch = SpacedRepetitionScheduler.prioritizeDueReviews(
+      _wordProgressById.values,
+      now: effectiveNow,
+      dailyReviewCap: dailyReviewCap,
+      alreadyReviewedToday: _todayReviewCount,
+    );
+    final byId = {for (final w in _dictionary) w.id: w};
+    final items = [
+      for (final p in batch.items)
+        if (byId.containsKey(p.wordId))
+          ReviewQueueItem(word: byId[p.wordId]!, progress: p),
+    ];
+    return ReviewQueueBatch(
+      bookId: bookId,
+      dailyReviewCap: dailyReviewCap,
+      reviewedTodayCount: _todayReviewCount,
+      totalDueCount: batch.totalDueCount,
+      items: items,
+      deferredCount: batch.deferredCount,
+      fallbackDistractorPool: _dictionary,
+    );
+  }
+
+  @override
+  Future<WordProgress> completeNewWordLearn(
+    int wordId, {
+    DateTime? now,
+  }) async {
+    final existing = _wordProgressById[wordId];
+    final wasUnlearned =
+        existing == null || existing.status == WordLearningStatus.unlearned;
+    final updated = SpacedRepetitionScheduler.completeNewWord(
+      wordId: wordId,
+      existing: existing?.copyWith(isStarred: _notebookIds.contains(wordId)),
+      now: now,
+    );
+    _wordProgressById[wordId] = updated;
+    _wordStatusById[wordId] = updated.status;
+    if (wasUnlearned) {
+      _todayNewCount++;
+    }
+    return updated;
+  }
+
+  @override
+  Future<WordProgress> markWordMastered(
+    int wordId, {
+    DateTime? now,
+  }) async {
+    final existing = _wordProgressById[wordId];
+    final wasUnlearned =
+        existing == null || existing.status == WordLearningStatus.unlearned;
+    final updated = SpacedRepetitionScheduler.markMastered(
+      wordId: wordId,
+      existing: existing?.copyWith(isStarred: _notebookIds.contains(wordId)),
+      now: now,
+    );
+    _wordProgressById[wordId] = updated;
+    _wordStatusById[wordId] = updated.status;
+    if (wasUnlearned) {
+      _todayNewCount++;
+    }
+    return updated;
+  }
+
+  @override
+  Future<ReviewScheduleOutcome> submitWordReview(
+    int wordId,
+    ReviewRating rating, {
+    DateTime? now,
+  }) async {
+    final existing = _wordProgressById[wordId] ??
+        WordProgress(
+          wordId: wordId,
+          stage: 1,
+          status: WordLearningStatus.learning,
+          isStarred: _notebookIds.contains(wordId),
+          updatedAt: (now ?? DateTime.now()).toUtc(),
+        );
+    final outcome = SpacedRepetitionScheduler.scheduleReview(
+      current: existing,
+      rating: rating,
+      now: now,
+    );
+    _wordProgressById[wordId] = outcome.progress;
+    _wordStatusById[wordId] = outcome.progress.status;
+    _todayReviewCount++;
+    return outcome;
   }
 }
 
@@ -727,25 +920,24 @@ void main() {
       );
       expect(bubbleHidden.opacity, 0.0);
 
-      // Tap Learn card -> enters Learn mode placeholder and returns cleanly.
+      // Tap Learn card -> enters real LearnScreen and returns cleanly.
       await tester.tap(find.byKey(const Key('home_learn_card')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byKey(const Key('study_mode_badge_learn')), findsOneWidget);
-      expect(find.text('今日新词学习已就绪'), findsOneWidget);
+      expect(find.byKey(const Key('learn_screen')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage_dots')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('study_placeholder_back_btn')));
+      await tester.tap(find.byKey(const Key('learn_back_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
-      // Tap Review card -> enters Review mode placeholder and returns cleanly.
+      // Tap Review card -> enters real ReviewScreen and returns cleanly.
       await tester.tap(find.byKey(const Key('home_review_card')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byKey(const Key('study_mode_badge_review')), findsOneWidget);
-      expect(find.text('今日记忆复习已就绪'), findsOneWidget);
+      expect(find.byKey(const Key('review_screen')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('study_placeholder_back_btn')));
+      await tester.tap(find.byKey(const Key('review_back_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
     },
@@ -1577,6 +1769,484 @@ void main() {
 
       expect(find.text('生词本收藏'), findsOneWidget);
       expect(find.text('1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Home -> LearnScreen supports one-tap slash, full 3-stage flow, Hakimi summary, and live refresh on Home & Profile',
+    (WidgetTester tester) async {
+      const studyWords = [
+        WordEntry(
+          id: 201,
+          word: 'abandon',
+          wordLower: 'abandon',
+          phoneticUk: 'əˈbændən',
+          phoneticUs: 'əˈbændən',
+          translation: 'v. 放弃；抛弃',
+          definition: 'give up completely',
+          pos: 'v',
+          collins: 4,
+          oxford: 1,
+          tags: 'cet4 cet6 ky',
+          bnc: 2000,
+          frq: 1800,
+          exchange: '',
+          sentences: [
+            WordSentence(
+              en: 'They had to abandon the sinking ship.',
+              cn: '他们不得不弃船逃生。',
+            ),
+          ],
+          phrases: [],
+          synonyms: [],
+          relWords: [],
+          remMethod: '',
+          syllableWord: 'a·ban·don',
+          distractors: [
+            WordDistractor(word: 'abundant', translation: 'adj. 丰富的'),
+            WordDistractor(word: 'absorb', translation: 'v. 吸收'),
+            WordDistractor(word: 'abstract', translation: 'adj. 抽象的'),
+          ],
+        ),
+        WordEntry(
+          id: 202,
+          word: 'desert',
+          wordLower: 'desert',
+          phoneticUk: 'ˈdezət',
+          phoneticUs: 'ˈdezərt',
+          translation: 'n. 沙漠',
+          definition: 'a dry barren area of land',
+          pos: 'n',
+          collins: 4,
+          oxford: 1,
+          tags: 'gk cet4',
+          bnc: 2500,
+          frq: 2300,
+          exchange: '',
+          sentences: [],
+          phrases: [],
+          synonyms: [],
+          relWords: [],
+          remMethod: '',
+          syllableWord: 'des·ert',
+          distractors: [
+            WordDistractor(word: 'dessert', translation: 'n. 甜点'),
+            WordDistractor(word: 'design', translation: 'v. 设计'),
+            WordDistractor(word: 'desire', translation: 'n. 渴望'),
+          ],
+        ),
+      ];
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 5,
+        initialStreakDays: 4,
+        customDictionary: studyWords,
+        initialDailyNewGoal: 2,
+        initialTodayNewCount: 0,
+        initialTodayReviewCount: 0,
+        useDynamicStudyStats: true,
+      );
+
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Home displays 2 words remaining to learn today.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_learn_card')),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
+
+      // Enter LearnScreen from Home.
+      await tester.tap(find.byKey(const Key('home_learn_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const Key('learn_screen')), findsOneWidget);
+      expect(find.byKey(const Key('learn_stage1_word')), findsOneWidget);
+      expect(find.text('abandon'), findsOneWidget);
+      expect(find.text('0/2'), findsOneWidget);
+      // Zero exam tag capsules in minimalist study view.
+      expect(find.text('四级'), findsNothing);
+      expect(find.text('六级'), findsNothing);
+      expect(find.text('考研'), findsNothing);
+
+      // One-tap slash ("熟") masters 'abandon' immediately and advances to 'desert'.
+      await tester.tap(find.byKey(const Key('learn_slash_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.text('desert'), findsOneWidget);
+
+      // Stage 1 on 'desert': tap correct Chinese meaning.
+      await tester.tap(find.text('n. 沙漠'));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Stage 2 on 'desert': shows Chinese meaning, tap correct English option.
+      expect(find.byKey(const Key('learn_stage2_meaning')), findsOneWidget);
+      await tester.tap(find.text('desert'));
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Stage 3 on 'desert': ScrambledSpellingView appears; complete via hint button.
+      expect(find.byType(ScrambledSpellingView), findsOneWidget);
+      for (var i = 0; i < 'desert'.length; i++) {
+        await tester.tap(find.byKey(const Key('spelling_hint_btn')));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Session finishes -> Hakimi summary view displays metrics.
+      expect(find.byKey(const Key('session_summary_view')), findsOneWidget);
+      expect(find.byKey(const Key('summary_hakimi_sprite')), findsOneWidget);
+      expect(find.text('本轮新词已点亮'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('summary_stat_completed')),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('summary_stat_slashed')),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+      );
+
+      // Return to Home -> today's remaining learn count refreshes live to 0.
+      await tester.ensureVisible(find.byKey(const Key('summary_home_btn')));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('summary_home_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_learn_card')),
+          matching: find.text('0'),
+        ),
+        findsOneWidget,
+      );
+
+      // Switch to Profile tab -> learning (1) & mastered (1) counts updated live.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final abandonProgress = await repo.getWordProgress(201);
+      final desertProgress = await repo.getWordProgress(202);
+      expect(abandonProgress?.status, WordLearningStatus.mastered);
+      expect(desertProgress?.status, WordLearningStatus.learning);
+      expect(find.text('正在学习'), findsOneWidget);
+      expect(find.text('累计已掌握'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ScrambledSpellingView highlights 1-edit tolerantMatch in amber with single continue button and escalates mismatch',
+    (WidgetTester tester) async {
+      const envWord = WordEntry(
+        id: 301,
+        word: 'environment',
+        wordLower: 'environment',
+        phoneticUk: 'ɪnˈvaɪrənmənt',
+        phoneticUs: 'ɪnˈvaɪrənmənt',
+        translation: 'n. 环境；外界',
+        definition: 'the surroundings or conditions in which a person lives',
+        pos: 'n',
+        collins: 5,
+        oxford: 1,
+        tags: 'gk cet4',
+        bnc: 500,
+        frq: 450,
+        exchange: '',
+        sentences: [],
+        phrases: [],
+        synonyms: [],
+        relWords: [],
+        remMethod: '',
+        syllableWord: 'en·vi·ron·ment',
+        distractors: [],
+      );
+
+      final rng = math.Random(7);
+      final expectedPuzzle = SpellingEvaluator.buildPuzzle(
+        envWord.word,
+        random: math.Random(7),
+      );
+      SpellingEvaluation? capturedEval;
+      String? capturedInput;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakimiTheme.darkTheme,
+          home: Scaffold(
+            backgroundColor: HakimiColors.bgVoid,
+            body: ScrambledSpellingView(
+              entry: envWord,
+              random: rng,
+              onCompleted: (input, eval) {
+                capturedInput = input;
+                capturedEval = eval;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // Deliberately spell "enviornment" (1 adjacent transposition at indices 4,5).
+      const typoAttempt = 'enviornment';
+      final usedIds = <int>{};
+      for (var i = 0; i < typoAttempt.length; i++) {
+        final ch = typoAttempt[i];
+        final tile = expectedPuzzle.scrambledTiles.firstWhere(
+          (t) => t.letter == ch && !usedIds.contains(t.id),
+        );
+        usedIds.add(tile.id);
+        await tester.tap(find.byKey(Key('spelling_tile_${tile.id}')));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+
+      // Tolerant amber banner & single continue button appear; callback waits for tap.
+      expect(find.byKey(const Key('spelling_tolerant_banner')), findsOneWidget);
+      expect(find.text('差一点点 · 正确拼写'), findsOneWidget);
+      expect(
+        find.byKey(const Key('spelling_tolerant_continue_btn')),
+        findsOneWidget,
+      );
+      expect(capturedEval, isNull);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('spelling_tolerant_continue_btn')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('spelling_tolerant_continue_btn')));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(capturedInput, typoAttempt);
+      expect(capturedEval?.result, SpellingResult.tolerantMatch);
+      expect(capturedEval?.highlightIndices, [4, 5]);
+
+      // Verify "看答案" escalates as mismatch.
+      SpellingEvaluation? mismatchEval;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakimiTheme.darkTheme,
+          home: Scaffold(
+            backgroundColor: HakimiColors.bgVoid,
+            body: ScrambledSpellingView(
+              key: const ValueKey('mismatch_case'),
+              entry: envWord,
+              random: math.Random(3),
+              onCompleted: (_, eval) => mismatchEval = eval,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+
+      await tester.ensureVisible(find.byKey(const Key('spelling_reveal_btn')));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('spelling_reveal_btn')));
+      await tester.pump(const Duration(milliseconds: 360));
+      expect(mismatchEval?.result, SpellingResult.mismatch);
+    },
+  );
+
+  testWidgets(
+    'Home -> ReviewScreen handles forgot (detail + 拼写加固) and know ratings, then refreshes Home due count',
+    (WidgetTester tester) async {
+      final now = DateTime.now();
+      final yesterday = now.subtract(const Duration(days: 1));
+      final twoDaysAgo = now.subtract(const Duration(days: 2));
+
+      const reviewWords = [
+        WordEntry(
+          id: 401,
+          word: 'abandon',
+          wordLower: 'abandon',
+          phoneticUk: 'əˈbændən',
+          phoneticUs: 'əˈbændən',
+          translation: 'v. 放弃；抛弃',
+          definition: 'give up completely',
+          pos: 'v',
+          collins: 4,
+          oxford: 1,
+          tags: 'cet4 cet6',
+          bnc: 2000,
+          frq: 1800,
+          exchange: '',
+          sentences: [
+            WordSentence(
+              en: 'They had to abandon the sinking ship.',
+              cn: '他们不得不弃船逃生。',
+            ),
+          ],
+          phrases: [],
+          synonyms: [],
+          relWords: [],
+          remMethod: '',
+          syllableWord: 'a·ban·don',
+          distractors: [],
+        ),
+        WordEntry(
+          id: 402,
+          word: 'desert',
+          wordLower: 'desert',
+          phoneticUk: 'ˈdezət',
+          phoneticUs: 'ˈdezərt',
+          translation: 'n. 沙漠',
+          definition: 'a dry barren area of land',
+          pos: 'n',
+          collins: 4,
+          oxford: 1,
+          tags: 'gk',
+          bnc: 2500,
+          frq: 2300,
+          exchange: '',
+          sentences: [],
+          phrases: [],
+          synonyms: [],
+          relWords: [],
+          remMethod: '',
+          syllableWord: 'des·ert',
+          distractors: [],
+        ),
+      ];
+
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 8,
+        initialStreakDays: 5,
+        customDictionary: reviewWords,
+        initialTodayNewCount: 0,
+        initialTodayReviewCount: 0,
+        useDynamicStudyStats: true,
+        initialWordProgress: {
+          401: WordProgress(
+            wordId: 401,
+            stage: 1,
+            status: WordLearningStatus.learning,
+            learnedDate: SpacedRepetitionScheduler.formatCalendarDate(twoDaysAgo),
+            nextReviewAt: yesterday,
+            updatedAt: twoDaysAgo.toUtc(),
+          ),
+          402: WordProgress(
+            wordId: 402,
+            stage: 6,
+            status: WordLearningStatus.mastered,
+            learnedDate: SpacedRepetitionScheduler.formatCalendarDate(twoDaysAgo),
+            nextReviewAt: now.subtract(const Duration(hours: 2)),
+            updatedAt: twoDaysAgo.toUtc(),
+          ),
+        },
+      );
+
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Home Review card shows 2 due words.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_review_card')),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
+
+      // Enter ReviewScreen.
+      await tester.tap(find.byKey(const Key('home_review_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byKey(const Key('review_screen')), findsOneWidget);
+      expect(find.byKey(const Key('review_recall_word')), findsOneWidget);
+      expect(find.text('abandon'), findsOneWidget);
+      expect(find.byKey(const Key('review_slash_btn')), findsOneWidget);
+
+      // Reveal English-only sentence hint without showing Chinese translation.
+      await tester.tap(find.byKey(const Key('review_sentence_hint_btn')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('review_sentence_hint_text')), findsOneWidget);
+      expect(find.text('他们不得不弃船逃生。'), findsNothing);
+
+      // Rate '忘记' -> reveals WordDetailContent + schedules in-session spelling reinforcement.
+      await tester.tap(find.byKey(const Key('review_btn_forgot')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
+      expect(find.byKey(const Key('review_schedule_hint')), findsOneWidget);
+      expect(find.textContaining('拼写加固'), findsOneWidget);
+
+      // Tap '下一词' -> advances to 'desert' (already mastered, so '熟' slash button is hidden).
+      await tester.ensureVisible(
+        find.byKey(const Key('review_detail_next_btn')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('review_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.text('desert'), findsOneWidget);
+      expect(find.byKey(const Key('review_slash_btn')), findsNothing);
+
+      // Rate '认识' -> persists Stage 6 -> Stage 7 (60 days) and shows WordDetailContent.
+      await tester.tap(find.byKey(const Key('review_btn_know')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(const Key('review_detail_scroll_view')), findsOneWidget);
+      expect(find.textContaining('60 天后复查'), findsOneWidget);
+
+      // Tap '下一词' -> inserted '拼写加固' card for 'abandon' appears.
+      await tester.ensureVisible(
+        find.byKey(const Key('review_detail_next_btn')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('review_detail_next_btn')));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byType(ScrambledSpellingView), findsOneWidget);
+      expect(find.text('拼写加固'), findsOneWidget);
+
+      // Complete spelling reinforcement for 'abandon'.
+      for (var i = 0; i < 'abandon'.length; i++) {
+        await tester.tap(find.byKey(const Key('spelling_hint_btn')));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Summary screen appears -> return to Home -> due review count refreshed to 0.
+      expect(find.byKey(const Key('session_summary_view')), findsOneWidget);
+      expect(find.text('本轮复习已巩固'), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('summary_home_btn')));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(const Key('summary_home_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('home_review_card')),
+          matching: find.text('0'),
+        ),
+        findsOneWidget,
+      );
     },
   );
 }

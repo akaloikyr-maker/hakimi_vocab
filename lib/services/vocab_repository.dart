@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import 'database_helper.dart';
+import 'study_engine.dart';
 
 /// Three-tier dynamic rhythm intensity for the home heartbeat waveform,
 /// derived from recent 7-day study volume and current check-in streak.
@@ -244,6 +245,34 @@ abstract class VocabRepository {
   Future<List<UserPlan>> getCompletedPlans();
 
   Future<void> deleteCompletedPlan(int planId);
+
+  Future<LearnQueueBatch> fetchTodayLearnQueue(
+    String bookId,
+    int dailyNewGoal, {
+    DateTime? now,
+  });
+
+  Future<ReviewQueueBatch> fetchTodayReviewQueue(
+    String bookId,
+    int dailyReviewCap, {
+    DateTime? now,
+  });
+
+  Future<WordProgress> completeNewWordLearn(
+    int wordId, {
+    DateTime? now,
+  });
+
+  Future<WordProgress> markWordMastered(
+    int wordId, {
+    DateTime? now,
+  });
+
+  Future<ReviewScheduleOutcome> submitWordReview(
+    int wordId,
+    ReviewRating rating, {
+    DateTime? now,
+  });
 }
 
 /// Production repository backed by [DatabaseHelper] (`vocab.db` + `user_data.db`).
@@ -494,5 +523,48 @@ class SqliteVocabRepository implements VocabRepository {
   @override
   Future<void> deleteCompletedPlan(int planId) async {
     await _db.deleteCompletedPlan(planId);
+  }
+
+  @override
+  Future<LearnQueueBatch> fetchTodayLearnQueue(
+    String bookId,
+    int dailyNewGoal, {
+    DateTime? now,
+  }) {
+    return _db.fetchTodayLearnQueue(bookId, dailyNewGoal, now: now);
+  }
+
+  @override
+  Future<ReviewQueueBatch> fetchTodayReviewQueue(
+    String bookId,
+    int dailyReviewCap, {
+    DateTime? now,
+  }) {
+    return _db.fetchTodayReviewQueue(bookId, dailyReviewCap, now: now);
+  }
+
+  @override
+  Future<WordProgress> completeNewWordLearn(
+    int wordId, {
+    DateTime? now,
+  }) {
+    return _db.completeNewWordLearn(wordId, now: now);
+  }
+
+  @override
+  Future<WordProgress> markWordMastered(
+    int wordId, {
+    DateTime? now,
+  }) {
+    return _db.markWordMastered(wordId, now: now);
+  }
+
+  @override
+  Future<ReviewScheduleOutcome> submitWordReview(
+    int wordId,
+    ReviewRating rating, {
+    DateTime? now,
+  }) {
+    return _db.submitWordReview(wordId, rating, now: now);
   }
 }

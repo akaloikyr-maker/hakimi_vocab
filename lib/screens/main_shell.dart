@@ -102,6 +102,7 @@ class _MainShellState extends State<MainShell> {
     if (_currentIndex == index) return;
     setState(() {
       _currentIndex = index;
+      _refreshTick++;
     });
   }
 

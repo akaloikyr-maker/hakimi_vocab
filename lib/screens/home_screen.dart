@@ -9,8 +9,9 @@ import '../models/user_data_models.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/offline_dict_sheet.dart';
+import 'learn_screen.dart';
 import 'plan_history_screen.dart';
-import 'study_placeholder_screen.dart';
+import 'review_screen.dart';
 
 /// Minimalist high-texture dark-night Home screen featuring:
 /// - Fullscreen dark-night Hakimi artwork (`home_bg_open.webp`) with seamless
@@ -291,19 +292,32 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     });
   }
 
-  void _openStudySession(HomeDashboardData data, StudySessionMode mode) {
-    Navigator.of(context).push(
+  Future<void> _openLearnScreen() async {
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => StudyPlaceholderScreen(
-          book: data.currentBook,
-          dueReviewCount: data.effectiveDueReviewCount,
-          dailyNewGoal: data.dailyNewGoal,
-          todayNewCount: data.todayLog.newCount,
-          remainingNewCount: data.remainingNewTarget,
-          mode: mode,
+        builder: (_) => LearnScreen(
+          repository: widget.repository,
+          onDataMutated: widget.onDataMutated,
         ),
       ),
     );
+    if (!mounted) return;
+    widget.onDataMutated();
+    await _loadDashboard(silent: true);
+  }
+
+  Future<void> _openReviewScreen() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ReviewScreen(
+          repository: widget.repository,
+          onDataMutated: widget.onDataMutated,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    widget.onDataMutated();
+    await _loadDashboard(silent: true);
   }
 
   void _cancelPlanAutoCollapse() {
@@ -866,8 +880,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           Color(0x94141026),
                         ],
                         borderColor: const Color(0x66C4B5FD),
-                        onTap: () =>
-                            _openStudySession(data, StudySessionMode.learn),
+                        onTap: _openLearnScreen,
                       ),
                       const SizedBox(height: 14),
                       _FrostedActionCard(
@@ -881,8 +894,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           Color(0x90111124),
                         ],
                         borderColor: const Color(0x557DD3FC),
-                        onTap: () =>
-                            _openStudySession(data, StudySessionMode.review),
+                        onTap: _openReviewScreen,
                       ),
                     ],
                   ),
