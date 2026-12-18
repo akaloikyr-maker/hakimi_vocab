@@ -12,6 +12,7 @@ import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import '../utils/app_haptics.dart';
 import 'study_engine.dart';
+import 'user_data_backup.dart';
 
 /// Singleton database service managing:
 /// 1. Read-only offline vocabulary database (`vocab.db`) copied from
@@ -1669,6 +1670,123 @@ class DatabaseHelper {
 
     final prefs = await SharedPreferences.getInstance();
     await clearUserCachePreferences(prefs);
+  }
+
+  /// Exports all dynamic user tables (`word_progress`, `daily_logs`,
+  /// `custom_words`, `user_plans`) and core user preferences to a JSON string.
+  /// Strictly excludes static dictionary tables from `vocab.db`.
+  Future<String> exportUserDataBackupJson({DateTime? now}) async {
+    final db = await userDatabase;
+    final results = await Future.wait<Object?>([
+      db.query('word_progress', orderBy: 'word_id ASC'),
+      db.query('daily_logs', orderBy: 'date_str ASC'),
+      db.query('custom_words', orderBy: 'id ASC'),
+      db.query('user_plans', orderBy: 'id ASC'),
+      getUserPreferences(),
+      getSelectedBookId(),
+    ]);
+
+    final wordProgressRows = (results[0] as List<Map<String, Object?>>)
+        .map((row) => Map<String, Object?>.from(row))
+        .toList(growable: false);
+    final dailyLogRows = (results[1] as List<Map<String, Object?>>)
+        .map((row) => Map<String, Object?>.from(row))
+        .toList(growable: false);
+    final customWordRows = (results[2] as List<Map<String, Object?>>)
+        .map((row) => Map<String, Object?>.from(row))
+        .toList(growable: false);
+    final userPlanRows = (results[3] as List<Map<String, Object?>>)
+        .map((row) => Map<String, Object?>.from(row))
+        .toList(growable: false);
+    final prefs = results[4] as UserPreferences;
+    final selectedBookId = results[5] as String;
+
+    final backup = UserDataBackup(
+      schemaVersion: UserDataBackup.currentSchemaVersion,
+      exportedAt: (now ?? DateTime.now()).toUtc(),
+      preferences: UserDataBackupPreferences(
+        nickname: prefs.nickname,
+        pronunciationAccent: prefs.pronunciationAccent,
+        hapticEnabled: prefs.hapticEnabled,
+        selectedBookId: selectedBookId,
+        dailyNewGoal: prefs.dailyNewGoal,
+        dailyReviewCap: prefs.dailyReviewCap,
+        bookSortMode: prefs.bookSortMode,
+      ),
+      wordProgressRows: wordProgressRows,
+      dailyLogRows: dailyLogRows,
+      customWordRows: customWordRows,
+      userPlanRows: userPlanRows,
+    );
+    return backup.toJsonString();
+  }
+
+  /// Validates [jsonContent], atomically replaces all dynamic tables in
+  /// `user_data.db` within a single SQLite transaction, clears stale check-in /
+  /// unboxing cache keys, and restores core user preferences.
+  Future<UserDataBackupSummary> importUserDataBackupJson(
+    String jsonContent,
+  ) async {
+    final backup = UserDataBackup.parseAndValidate(jsonContent);
+    final db = await userDatabase;
+
+    await db.transaction((txn) async {
+      await txn.delete('word_progress');
+      await txn.delete('daily_logs');
+      await txn.delete('custom_words');
+      await txn.delete('user_plans');
+
+      final batch = txn.batch();
+      for (final row in backup.wordProgressRows) {
+        batch.insert(
+          'word_progress',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final row in backup.dailyLogRows) {
+        batch.insert(
+          'daily_logs',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final row in backup.customWordRows) {
+        batch.insert(
+          'custom_words',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final row in backup.userPlanRows) {
+        batch.insert(
+          'user_plans',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+
+    final prefs = await SharedPreferences.getInstance();
+    await clearUserCachePreferences(prefs);
+
+    final restoredPrefs = backup.preferences;
+    AppHaptics.setEnabled(restoredPrefs.hapticEnabled);
+    await Future.wait([
+      prefs.setString(_prefNickname, restoredPrefs.nickname),
+      prefs.setString(
+        _prefPronunciationAccent,
+        restoredPrefs.pronunciationAccent.storageKey,
+      ),
+      prefs.setBool(_prefHapticEnabled, restoredPrefs.hapticEnabled),
+      prefs.setString(_prefSelectedBookId, restoredPrefs.selectedBookId),
+      prefs.setInt(_prefDailyNewGoal, restoredPrefs.dailyNewGoal),
+      prefs.setInt(_prefDailyReviewCap, restoredPrefs.dailyReviewCap),
+      prefs.setString(_prefBookSortMode, restoredPrefs.bookSortMode.storageKey),
+    ]);
+
+    return backup.summary;
   }
 
   /// Removes all cached user-data, daily check-in date, and unboxing ceremony

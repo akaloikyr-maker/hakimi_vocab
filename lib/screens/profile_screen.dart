@@ -1,10 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/user_data_models.dart';
+import '../services/app_update_service.dart';
+import '../services/user_data_backup.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/hakimi_mascot.dart';
 import 'plan_history_screen.dart';
 
@@ -47,13 +56,203 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   ProfileOverviewData? _overview;
+  AppVersionInfo? _appVersion;
   bool _loading = true;
+  bool _checkingUpdate = false;
+  bool _exportingBackup = false;
+  bool _importingBackup = false;
   bool _clearingUserData = false;
 
   @override
   void initState() {
     super.initState();
     _loadOverview();
+    _loadAppVersion();
+  }
+
+  Future<void> _loadAppVersion() async {
+    final info = await AppUpdateService.instance.getCurrentVersionInfo();
+    if (!mounted || info == null) return;
+    setState(() => _appVersion = info);
+  }
+
+  void _showSnack(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        duration: const Duration(milliseconds: 2400),
+        content: Text(message),
+      ),
+    );
+  }
+
+  Future<void> _handleCheckUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final result = await AppUpdateService.instance.checkForUpdate();
+      if (!mounted) return;
+      if (result.currentVersion != null && _appVersion == null) {
+        setState(() => _appVersion = result.currentVersion);
+      }
+      if (result.isError) {
+        _showSnack(result.errorMessage ?? '检查更新失败，请稍后重试');
+        return;
+      }
+      if (result.hasUpdate && result.latestRelease != null) {
+        await showAppUpdateDialog(
+          context,
+          release: result.latestRelease!,
+        );
+        return;
+      }
+      final versionText =
+          result.currentVersion?.displayLabel ?? _appVersion?.displayLabel;
+      _showSnack(
+        versionText != null ? '当前已是最新版本 ($versionText)' : '当前已是最新版本',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _checkingUpdate = false);
+      }
+    }
+  }
+
+  Future<void> _handleExportBackup() async {
+    if (_exportingBackup || _importingBackup || _clearingUserData) return;
+    setState(() => _exportingBackup = true);
+    try {
+      final jsonContent = await widget.repository.exportUserDataBackupJson();
+      final bytes = Uint8List.fromList(utf8.encode(jsonContent));
+      final fileName = UserDataBackup.defaultBackupFileName();
+
+      try {
+        final savedUri = await FilePicker.saveFile(
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: 'application/json',
+          dialogTitle: '导出学习数据备份',
+          windowsOptions: const WindowsOptions(
+            saveExtensions: ['json'],
+          ),
+          darwinOptions: const DarwinOptions(
+            saveExtensions: ['json'],
+          ),
+          linuxOptions: const LinuxOptions(
+            saveExtensions: ['json'],
+          ),
+        );
+        if (!mounted) return;
+        if (savedUri == null) {
+          _showSnack('已取消导出备份');
+          return;
+        }
+        _showSnack('学习备份已导出：$fileName');
+      } on UnsupportedError {
+        await _exportBackupToFallbackDirectory(fileName, bytes);
+      } on MissingPluginException {
+        await _exportBackupToFallbackDirectory(fileName, bytes);
+      } on PlatformException {
+        await _exportBackupToFallbackDirectory(fileName, bytes);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _showSnack('导出学习备份失败，请稍后重试');
+    } finally {
+      if (mounted) {
+        setState(() => _exportingBackup = false);
+      }
+    }
+  }
+
+  Future<void> _exportBackupToFallbackDirectory(
+    String fileName,
+    Uint8List bytes,
+  ) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final fallbackFile = File(p.join(dir.path, fileName));
+      await fallbackFile.parent.create(recursive: true);
+      await fallbackFile.writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      _showSnack('已保存备份至：${fallbackFile.path}');
+    } catch (_) {
+      if (!mounted) return;
+      _showSnack('当前平台暂不支持文件保存对话框，导出失败');
+    }
+  }
+
+  Future<void> _handleImportBackup() async {
+    if (_importingBackup || _exportingBackup || _clearingUserData) return;
+    setState(() => _importingBackup = true);
+    try {
+      PlatformFile? picked;
+      try {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择学习备份文件 (JSON)',
+          type: FileType.custom,
+          allowedExtensions: const ['json'],
+        );
+      } on PlatformException {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择学习备份文件 (JSON)',
+          type: FileType.any,
+        );
+      }
+
+      if (picked == null || !mounted) return;
+
+      final bytes = await picked.readAsBytes();
+      final String jsonContent;
+      try {
+        jsonContent = utf8.decode(bytes, allowMalformed: false);
+      } on FormatException {
+        if (!mounted) return;
+        _showSnack('备份文件编码无效或已损坏，请选择正确的 JSON 备份文件');
+        return;
+      }
+
+      final UserDataBackup parsed;
+      try {
+        parsed = UserDataBackup.parseAndValidate(jsonContent);
+      } on BackupValidationException catch (e) {
+        if (!mounted) return;
+        _showSnack('无法导入：${e.message}');
+        return;
+      }
+
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.72),
+        builder: (_) => _ImportBackupConfirmDialog(
+          fileName: picked!.name,
+          summary: parsed.summary,
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
+      final summary =
+          await widget.repository.importUserDataBackupJson(jsonContent);
+      if (!mounted) return;
+      await _loadOverview(silent: true);
+      if (!mounted) return;
+      widget.onGoalUpdated();
+      _showSnack(
+        '恢复成功：${summary.wordProgressCount} 个学习词条，${summary.dailyLogCount} 天打卡记录',
+      );
+    } on BackupValidationException catch (e) {
+      if (!mounted) return;
+      _showSnack('导入失败：${e.message}');
+    } catch (_) {
+      if (!mounted) return;
+      _showSnack('导入学习备份失败，请确认文件可读且未损坏');
+    } finally {
+      if (mounted) {
+        setState(() => _importingBackup = false);
+      }
+    }
   }
 
   @override
@@ -762,16 +961,161 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       title: '星芒打卡日历与学习热力图',
                       tag: '即将上线',
                     ),
-                    Divider(height: 1, color: HakimiColors.borderSubtle),
-                    _ReservedSlotRow(
-                      icon: Icons.backup_outlined,
-                      title: '学习记录导出与本地备份',
-                      tag: '即将上线',
-                    ),
                   ],
                 ),
               ),
               const SizedBox(height: 16),
+              // Application version & in-app update check card.
+              ValueListenableBuilder<AppUpdateReleaseInfo?>(
+                valueListenable:
+                    AppUpdateService.instance.availableUpdateNotifier,
+                builder: (context, availableRelease, _) {
+                  final versionSubtitle = _appVersion != null
+                      ? '当前版本 ${_appVersion!.displayLabel}'
+                      : '当前版本检测中';
+                  return StarryGlassCard(
+                    key: const Key('profile_check_update_card'),
+                    highlighted: availableRelease != null,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 15,
+                    ),
+                    borderRadius: 20,
+                    onTap: _checkingUpdate ? null : _handleCheckUpdate,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.system_update_outlined,
+                          size: 19,
+                          color: availableRelease != null
+                              ? HakimiColors.starGold
+                              : HakimiColors.softLavender
+                                  .withValues(alpha: 0.88),
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '检查更新',
+                                style: TextStyle(
+                                  color: HakimiColors.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                versionSubtitle,
+                                key: const Key('profile_app_version_text'),
+                                style: const TextStyle(
+                                  color: HakimiColors.textMuted,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (_checkingUpdate)
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: HakimiColors.primaryPurple,
+                            ),
+                          )
+                        else ...[
+                          if (availableRelease != null) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: HakimiColors.starGold
+                                    .withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: HakimiColors.starGold
+                                      .withValues(alpha: 0.42),
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                '新版 ${availableRelease.versionLabel}',
+                                style: const TextStyle(
+                                  color: HakimiColors.starGold,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            size: 13,
+                            color: HakimiColors.softLavender
+                                .withValues(alpha: 0.72),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              // Data management: JSON backup export & import.
+              const Padding(
+                padding: EdgeInsets.only(left: 4, bottom: 8),
+                child: Text(
+                  '数据管理',
+                  style: TextStyle(
+                    color: HakimiColors.textMuted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+              ),
+              StarryGlassCard(
+                key: const Key('profile_backup_card'),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                borderRadius: 20,
+                child: Column(
+                  children: [
+                    _DataActionRow(
+                      rowKey: const Key('profile_export_backup_btn'),
+                      icon: Icons.file_upload_outlined,
+                      iconColor: HakimiColors.starCyan,
+                      title: '导出学习备份',
+                      subtitle: '将学习进度、打卡记录、生词收藏与偏好导出为 JSON',
+                      loading: _exportingBackup,
+                      onTap: _exportingBackup ? null : _handleExportBackup,
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: Divider(
+                        height: 1,
+                        color: HakimiColors.borderSubtle,
+                      ),
+                    ),
+                    _DataActionRow(
+                      rowKey: const Key('profile_import_backup_btn'),
+                      icon: Icons.file_download_outlined,
+                      iconColor: HakimiColors.successMint,
+                      title: '导入学习备份',
+                      subtitle: '从本地 JSON 备份文件一键还原学习记录与偏好',
+                      loading: _importingBackup,
+                      onTap: _importingBackup ? null : _handleImportBackup,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
               // Permanent danger action: clear all user-generated study data.
               Material(
                 color: Colors.transparent,
@@ -2238,6 +2582,231 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
                   ),
                   child: const Text(
                     '确认清除',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DataActionRow extends StatelessWidget {
+  const _DataActionRow({
+    required this.rowKey,
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    required this.loading,
+    required this.onTap,
+  });
+
+  final Key rowKey;
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final bool loading;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: rowKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          child: Row(
+            children: [
+              Icon(icon, size: 19, color: iconColor.withValues(alpha: 0.92)),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: HakimiColors.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: HakimiColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (loading)
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: iconColor,
+                  ),
+                )
+              else
+                Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 13,
+                  color: HakimiColors.softLavender.withValues(alpha: 0.72),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportBackupConfirmDialog extends StatelessWidget {
+  const _ImportBackupConfirmDialog({
+    required this.fileName,
+    required this.summary,
+  });
+
+  final String fileName;
+  final UserDataBackupSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final exportedAtText = summary.formattedExportedAt;
+    return Dialog(
+      key: const Key('import_backup_dialog'),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: HakimiColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: HakimiColors.borderHighlight),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.56),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: HakimiColors.successMint.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: HakimiColors.successMint.withValues(alpha: 0.36),
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.restore_rounded,
+                    size: 18,
+                    color: HakimiColors.successMint,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    '确认导入学习备份？',
+                    style: TextStyle(
+                      color: HakimiColors.textPrimary,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: HakimiColors.bgDeep.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: HakimiColors.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    summary.overviewText,
+                    style: const TextStyle(
+                      color: HakimiColors.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    exportedAtText != null
+                        ? '文件：$fileName\n导出时间：$exportedAtText'
+                        : '文件：$fileName',
+                    style: const TextStyle(
+                      color: HakimiColors.textMuted,
+                      fontSize: 11.5,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '导入将以原子事务覆盖当前设备上的背词进度、打卡日志、生词本、短期计划与基础偏好设置（不影响离线词库本体）。',
+              style: TextStyle(
+                color: HakimiColors.textSecondary,
+                fontSize: 12.5,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  key: const Key('import_backup_cancel_btn'),
+                  onPressed: () => Navigator.of(context).pop(false),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HakimiColors.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('import_backup_confirm_btn'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: HakimiColors.primaryPurple,
+                    foregroundColor: const Color(0xFF120C29),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '确认恢复',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),

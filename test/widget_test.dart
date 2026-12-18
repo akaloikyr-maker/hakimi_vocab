@@ -13,6 +13,7 @@ import 'package:hakimi_vocab/screens/spelling_practice_screen.dart';
 import 'package:hakimi_vocab/screens/word_detail_screen.dart';
 import 'package:hakimi_vocab/services/database_helper.dart';
 import 'package:hakimi_vocab/services/study_engine.dart';
+import 'package:hakimi_vocab/services/user_data_backup.dart';
 import 'package:hakimi_vocab/services/vocab_repository.dart';
 import 'package:hakimi_vocab/theme/app_theme.dart';
 import 'package:hakimi_vocab/utils/app_haptics.dart';
@@ -817,6 +818,88 @@ class _FakeVocabRepository implements VocabRepository {
     _wordStatusById[wordId] = outcome.progress.status;
     _todayReviewCount++;
     return outcome;
+  }
+
+  @override
+  Future<String> exportUserDataBackupJson() async {
+    final progressRows = _wordProgressById.values
+        .map((p) => p.copyWith(isStarred: _notebookIds.contains(p.wordId)).toMap())
+        .toList(growable: false);
+    final dailyLogRows = _checkedInToday || _totalCheckedInDays > 0
+        ? [
+            DailyLog(
+              dateStr: '2026-12-16',
+              checkedIn: _checkedInToday,
+              newCount: _todayNewCount,
+              reviewCount: _todayReviewCount,
+            ).toMap(),
+          ]
+        : const <Map<String, Object?>>[];
+    final planRows = _plans.map((p) => p.toMap()).toList(growable: false);
+
+    return UserDataBackup(
+      schemaVersion: UserDataBackup.currentSchemaVersion,
+      exportedAt: DateTime.utc(2026, 12, 18),
+      preferences: UserDataBackupPreferences(
+        nickname: _nickname,
+        pronunciationAccent: _pronunciationAccent,
+        hapticEnabled: _hapticEnabled,
+        selectedBookId: _selectedBookId,
+        dailyNewGoal: _dailyNewGoal,
+        dailyReviewCap: _dailyReviewCap,
+        bookSortMode: _bookSortMode,
+      ),
+      wordProgressRows: progressRows,
+      dailyLogRows: dailyLogRows,
+      customWordRows: const [],
+      userPlanRows: planRows,
+    ).toJsonString();
+  }
+
+  @override
+  Future<UserDataBackupSummary> importUserDataBackupJson(
+    String jsonContent,
+  ) async {
+    final backup = UserDataBackup.parseAndValidate(jsonContent);
+    _wordProgressById.clear();
+    _wordStatusById.clear();
+    _notebookIds.clear();
+    for (final row in backup.wordProgressRows) {
+      final progress = WordProgress.fromMap(row);
+      _wordProgressById[progress.wordId] = progress;
+      _wordStatusById[progress.wordId] = progress.status;
+      if (progress.isStarred) {
+        _notebookIds.add(progress.wordId);
+      }
+    }
+
+    _plans
+      ..clear()
+      ..addAll(backup.userPlanRows.map(UserPlan.fromMap));
+
+    _checkedInToday = backup.dailyLogRows.any(
+      (r) => ((r['checked_in'] as int?) ?? 0) != 0,
+    );
+    _totalCheckedInDays = backup.summary.checkedInDaysCount;
+    _streakDays = backup.summary.checkedInDaysCount;
+    _todayNewCount = backup.dailyLogRows.isNotEmpty
+        ? ((backup.dailyLogRows.last['new_count'] as int?) ?? 0)
+        : 0;
+    _todayReviewCount = backup.dailyLogRows.isNotEmpty
+        ? ((backup.dailyLogRows.last['review_count'] as int?) ?? 0)
+        : 0;
+
+    final restoredPrefs = backup.preferences;
+    _nickname = restoredPrefs.nickname;
+    _pronunciationAccent = restoredPrefs.pronunciationAccent;
+    _hapticEnabled = restoredPrefs.hapticEnabled;
+    AppHaptics.setEnabled(_hapticEnabled);
+    _selectedBookId = restoredPrefs.selectedBookId;
+    _dailyNewGoal = restoredPrefs.dailyNewGoal;
+    _dailyReviewCap = restoredPrefs.dailyReviewCap;
+    _bookSortMode = restoredPrefs.bookSortMode;
+
+    return backup.summary;
   }
 }
 

@@ -4,6 +4,7 @@ import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import 'database_helper.dart';
 import 'study_engine.dart';
+import 'user_data_backup.dart';
 
 /// Three-tier dynamic rhythm intensity for the home heartbeat waveform,
 /// derived from recent 7-day study volume and current check-in streak.
@@ -225,6 +226,10 @@ abstract class VocabRepository {
   Future<void> updateHapticEnabled(bool enabled);
 
   Future<void> clearAllUserData();
+
+  Future<String> exportUserDataBackupJson();
+
+  Future<UserDataBackupSummary> importUserDataBackupJson(String jsonContent);
 
   Future<List<WordEntry>> searchDictionary(String query, {int limit = 30});
 
@@ -456,6 +461,16 @@ class SqliteVocabRepository implements VocabRepository {
   @override
   Future<void> clearAllUserData() {
     return _db.clearAllUserData();
+  }
+
+  @override
+  Future<String> exportUserDataBackupJson() {
+    return _db.exportUserDataBackupJson();
+  }
+
+  @override
+  Future<UserDataBackupSummary> importUserDataBackupJson(String jsonContent) {
+    return _db.importUserDataBackupJson(jsonContent);
   }
 
   @override

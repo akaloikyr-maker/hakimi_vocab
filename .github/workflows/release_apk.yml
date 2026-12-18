@@ -38,26 +38,54 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Restore Android keystore and key.properties
+      - name: Configure release signing keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$STORE_PASSWORD" ]; then
-            echo "::error::Missing one or more required secrets: KEYSTORE_BASE64, KEY_ALIAS, KEY_PASSWORD, STORE_PASSWORD."
+          MISSING_SECRETS=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING_SECRETS="$MISSING_SECRETS ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING_SECRETS="$MISSING_SECRETS ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING_SECRETS="$MISSING_SECRETS ANDROID_KEY_ALIAS"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING_SECRETS="$MISSING_SECRETS ANDROID_KEY_PASSWORD"
+
+          if [ -n "$MISSING_SECRETS" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::Release tag (${GITHUB_REF_NAME}) build aborted! Missing required signing secrets:${MISSING_SECRETS}"
+              exit 1
+            else
+              echo "::warning::Missing signing secrets (${MISSING_SECRETS}); falling back to debug signing for non-release build."
+            fi
+          else
+            KEYSTORE_FILE="${RUNNER_TEMP}/hakimi_release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            if [ ! -s "$KEYSTORE_FILE" ]; then
+              echo "::error::Decoded Android keystore file is empty."
+              exit 1
+            fi
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "Decoded release keystore to temporary path successfully."
+          fi
+
+      - name: Resolve build version from tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            BUILD_NAME="${GITHUB_REF_NAME#v}"
+          else
+            BUILD_NAME="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d'+' -f1)"
+          fi
+          BUILD_NUMBER="$((100 + GITHUB_RUN_NUMBER))"
+
+          if [ -z "$BUILD_NAME" ]; then
+            echo "::error::Failed to resolve BUILD_NAME."
             exit 1
           fi
 
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/upload-keystore.jks
-
-          {
-            printf 'storePassword=%s\n' "$STORE_PASSWORD"
-            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-            printf 'keyAlias=%s\n' "$KEY_ALIAS"
-            printf 'storeFile=upload-keystore.jks\n'
-          } > android/key.properties
+          echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "Resolved Android version: versionName=${BUILD_NAME}, versionCode=${BUILD_NUMBER}"
 
       - name: Install Flutter dependencies
         run: flutter pub get
@@ -66,7 +94,11 @@ jobs:
         run: flutter analyze
 
       - name: Build release APK
-        run: flutter build apk --release
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: flutter build apk --release --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER"
 
       - name: Prepare versioned APK artifact
         env:
@@ -92,4 +124,4 @@ jobs:
       - name: Clean up signing files
         if: always()
         run: |
-          rm -f android/app/upload-keystore.jks android/key.properties
+          rm -f "${RUNNER_TEMP}/hakimi_release.jks" android/app/upload-keystore.jks android/key.properties

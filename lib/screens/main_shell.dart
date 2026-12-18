@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_update_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/unboxing_ceremony_overlay.dart';
 import 'books_screen.dart';
 import 'home_screen.dart';
@@ -20,10 +22,14 @@ class MainShell extends StatefulWidget {
     super.key,
     required this.repository,
     this.enableCeremonyVideo = true,
+    this.updateService,
+    this.enableAutoUpdateCheck = true,
   });
 
   final VocabRepository repository;
   final bool enableCeremonyVideo;
+  final AppUpdateService? updateService;
+  final bool enableAutoUpdateCheck;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -39,6 +45,10 @@ class _MainShellState extends State<MainShell> {
   bool _showCeremony = false;
   bool _ceremonyIsReplay = false;
   int _ceremonySessionId = 0;
+  bool _silentUpdateScheduled = false;
+
+  AppUpdateService get _updateService =>
+      widget.updateService ?? AppUpdateService.instance;
 
   @override
   void initState() {
@@ -73,6 +83,9 @@ class _MainShellState extends State<MainShell> {
           _ceremonySessionId++;
         }
       });
+      if (checkedIn) {
+        _scheduleSilentUpdateCheck();
+      }
       return;
     }
 
@@ -88,6 +101,29 @@ class _MainShellState extends State<MainShell> {
       setState(() {
         _initialCheckResolved = true;
       });
+      _scheduleSilentUpdateCheck();
+    }
+  }
+
+  void _scheduleSilentUpdateCheck() {
+    if (_silentUpdateScheduled || !widget.enableAutoUpdateCheck) return;
+    _silentUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _runSilentUpdateCheck();
+    });
+  }
+
+  Future<void> _runSilentUpdateCheck() async {
+    try {
+      final release = await _updateService.checkForUpdateSilentlyOnce();
+      if (!mounted || release == null || _showCeremony) return;
+      await showAppUpdateDialog(
+        context,
+        release: release,
+        updateService: _updateService,
+      );
+    } catch (_) {
+      // Silent cold-start check never disturbs the user on failure.
     }
   }
 
@@ -126,6 +162,7 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _showCeremony = false;
     });
+    _scheduleSilentUpdateCheck();
   }
 
   void _switchTab(int index) {
