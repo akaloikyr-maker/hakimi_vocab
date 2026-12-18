@@ -785,6 +785,30 @@ class _ReviewScreenState extends State<ReviewScreen>
     };
   }
 
+  static const double _catTreeSafeRightInset = 88.0;
+  static const double _catTreeTopOffset = -14.0;
+
+  /// Mounts [SleepingCatWidget] in the upper-right whitespace as a zero-height
+  /// overlay so review prompts and action buttons never shift downward.
+  Widget _wrapStageWithCatTree({
+    required Key catKey,
+    required Widget child,
+  }) {
+    if (!_showCatTree) return child;
+    return Stack(
+      clipBehavior: Clip.none,
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        Positioned(
+          top: _catTreeTopOffset,
+          right: 0,
+          child: SleepingCatWidget(key: catKey),
+        ),
+      ],
+    );
+  }
+
   /// 图一 (`initialRecognize` & `rescueStage1`): Top-left word + single
   /// preferred phonetic + blurred meaning bars + 2-line recall guide +
   /// 3-column `认识 / 模糊 / 不认识`.
@@ -792,72 +816,89 @@ class _ReviewScreenState extends State<ReviewScreen>
     final word = item.word;
     final resolved = resolveWordPhonetic(word, _accent);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final headwordFontSize = resolveStudyHeadwordFontSize(
+      word.word,
+      compact: _showCatTree,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 16, 22, 22 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      word.word,
-                      key: const Key('review_recall_word'),
-                      style: TextStyle(
-                        color: theme.textPrimary,
-                        fontSize: 36,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.25,
-                        height: 1.15,
+          child: _wrapStageWithCatTree(
+            catKey: const Key('review_stage1_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(
+                      right: _showCatTree ? _catTreeSafeRightInset : 0,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          word.word,
+                          key: const Key('review_recall_word'),
+                          softWrap: true,
+                          maxLines: _showCatTree ? 2 : null,
+                          overflow: _showCatTree
+                              ? TextOverflow.ellipsis
+                              : TextOverflow.visible,
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: headwordFontSize,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.25,
+                            height: 1.15,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        StudyPhoneticRow(
+                          displayAccent: resolved.displayAccent,
+                          phonetic: resolved.phonetic,
+                          accentToggleKey: const Key('review_accent_toggle'),
+                          speakKey: const Key('review_phonetic_speak'),
+                          onToggleAccentAndSpeak: () =>
+                              _handleToggleAccentAndSpeak(word),
+                          onSpeak: () => _handleSpeak(
+                            word.word,
+                            language: _accent.ttsLanguage,
+                          ),
+                        ),
+                        const SizedBox(height: 22),
+                        const StudyBlurredBars(
+                          key: Key('review_stage1_blurred_bars'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: 36),
+                      Text(
+                        '瞬间想起词义，选「认识」\n思考后想起词义，选「模糊」',
+                        key: const Key('review_stage1_guide'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: theme.textMuted.withValues(alpha: 0.92),
+                          fontSize: 13,
+                          height: 1.65,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    StudyPhoneticRow(
-                      displayAccent: resolved.displayAccent,
-                      phonetic: resolved.phonetic,
-                      accentToggleKey: const Key('review_accent_toggle'),
-                      speakKey: const Key('review_phonetic_speak'),
-                      onToggleAccentAndSpeak: () =>
-                          _handleToggleAccentAndSpeak(word),
-                      onSpeak: () => _handleSpeak(
-                        word.word,
-                        language: _accent.ttsLanguage,
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    const StudyBlurredBars(
-                      key: Key('review_stage1_blurred_bars'),
-                    ),
-                  ],
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(height: 36),
-                    Text(
-                      '瞬间想起词义，选「认识」\n思考后想起词义，选「模糊」',
-                      key: const Key('review_stage1_guide'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.textMuted.withValues(alpha: 0.92),
-                        fontSize: 13,
-                        height: 1.65,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    _buildThreeColumnRatingBar(theme),
-                  ],
-                ),
-              ],
+                      const SizedBox(height: 16),
+                      _buildThreeColumnRatingBar(theme),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -875,107 +916,101 @@ class _ReviewScreenState extends State<ReviewScreen>
       word.word,
       compact: _showCatTree,
     );
-    final headerColumn = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          word.word,
-          key: const Key('review_rescue2_word'),
-          softWrap: true,
-          maxLines: _showCatTree ? 2 : null,
-          overflow:
-              _showCatTree ? TextOverflow.ellipsis : TextOverflow.visible,
-          style: TextStyle(
-            color: theme.textPrimary,
-            fontSize: headwordFontSize,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.25,
-            height: 1.15,
-          ),
-        ),
-        const SizedBox(height: 10),
-        StudyPhoneticRow(
-          displayAccent: resolved.displayAccent,
-          phonetic: resolved.phonetic,
-          accentToggleKey: const Key('review_accent_toggle'),
-          speakKey: const Key('review_phonetic_speak'),
-          onToggleAccentAndSpeak: () => _handleToggleAccentAndSpeak(word),
-          onSpeak: () => _handleSpeak(
+    final headerColumn = Padding(
+      padding: EdgeInsets.only(right: _showCatTree ? _catTreeSafeRightInset : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
             word.word,
-            language: _accent.ttsLanguage,
+            key: const Key('review_rescue2_word'),
+            softWrap: true,
+            maxLines: _showCatTree ? 2 : null,
+            overflow:
+                _showCatTree ? TextOverflow.ellipsis : TextOverflow.visible,
+            style: TextStyle(
+              color: theme.textPrimary,
+              fontSize: headwordFontSize,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.25,
+              height: 1.15,
+            ),
           ),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          '先回想词义再选择，想不起来『看答案』',
-          style: TextStyle(
-            color: theme.textMuted.withValues(alpha: 0.92),
-            fontSize: 13.5,
-            height: 1.45,
+          const SizedBox(height: 10),
+          StudyPhoneticRow(
+            displayAccent: resolved.displayAccent,
+            phonetic: resolved.phonetic,
+            accentToggleKey: const Key('review_accent_toggle'),
+            speakKey: const Key('review_phonetic_speak'),
+            onToggleAccentAndSpeak: () => _handleToggleAccentAndSpeak(word),
+            onSpeak: () => _handleSpeak(
+              word.word,
+              language: _accent.ttsLanguage,
+            ),
           ),
-        ),
-      ],
+          const SizedBox(height: 18),
+          Text(
+            '先回想词义再选择，想不起来『看答案』',
+            style: TextStyle(
+              color: theme.textMuted.withValues(alpha: 0.92),
+              fontSize: 13.5,
+              height: 1.45,
+            ),
+          ),
+        ],
+      ),
     );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 16, 22, 18 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 34 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_showCatTree)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(child: headerColumn),
-                      const SizedBox(width: 10),
-                      const SleepingCatWidget(
-                        key: Key('review_stage2_sleeping_cat'),
-                      ),
-                    ],
-                  )
-                else
+          child: _wrapStageWithCatTree(
+            catKey: const Key('review_stage2_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 34 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   headerColumn,
-                Padding(
-                  padding: EdgeInsets.only(top: _showCatTree ? 22 : 28),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < _currentOptions.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 12),
-                        StudyChoiceOptionCard(
-                          key: Key('review_option_$i'),
-                          translation: _currentOptions[i].translation,
-                          visualState: _optionVisualState(i),
-                          onTap: _selectedOptionIndex == null
-                              ? () => _handleRescueOptionTap(i)
-                              : null,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < _currentOptions.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 12),
+                          StudyChoiceOptionCard(
+                            key: Key('review_option_$i'),
+                            translation: _currentOptions[i].translation,
+                            visualState: _optionVisualState(i),
+                            onTap: _selectedOptionIndex == null
+                                ? () => _handleRescueOptionTap(i)
+                                : null,
+                          ),
+                        ],
+                        const SizedBox(height: 18),
+                        Center(
+                          child: StudyUnderlineActionButton(
+                            key: const Key('review_reveal_answer_btn'),
+                            label: '看答案',
+                            indicatorColor: studyErrorCoral,
+                            filledSurface: false,
+                            onTap: _selectedOptionIndex == null
+                                ? _handleRescueRevealAnswer
+                                : null,
+                          ),
                         ),
                       ],
-                      const SizedBox(height: 18),
-                      Center(
-                        child: StudyUnderlineActionButton(
-                          key: const Key('review_reveal_answer_btn'),
-                          label: '看答案',
-                          indicatorColor: studyErrorCoral,
-                          filledSurface: false,
-                          onTap: _selectedOptionIndex == null
-                              ? _handleRescueRevealAnswer
-                              : null,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -993,54 +1028,62 @@ class _ReviewScreenState extends State<ReviewScreen>
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 20, 22, 22 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 42 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const StudyBlurredBars(
-                      key: Key('review_rescue3_word_mask'),
-                      firstWidthFactor: 0.54,
-                      secondWidthFactor: 0.36,
-                      firstHeight: 24,
-                      secondHeight: 14,
-                      spacing: 12,
+          child: _wrapStageWithCatTree(
+            catKey: const Key('review_stage3_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 42 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(
+                      right: _showCatTree ? _catTreeSafeRightInset : 0,
                     ),
-                    const SizedBox(height: 26),
-                    StudyDashedMeaningBlock(
-                      key: const Key('review_rescue3_meaning'),
-                      entry: item.word,
-                      maxLines: 3,
-                      fontSize: 20,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const StudyBlurredBars(
+                          key: Key('review_rescue3_word_mask'),
+                          firstWidthFactor: 0.54,
+                          secondWidthFactor: 0.36,
+                          firstHeight: 24,
+                          secondHeight: 14,
+                          spacing: 12,
+                        ),
+                        const SizedBox(height: 26),
+                        StudyDashedMeaningBlock(
+                          key: const Key('review_rescue3_meaning'),
+                          entry: item.word,
+                          maxLines: 3,
+                          fontSize: 20,
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(height: 36),
-                    Text(
-                      '瞬间想起单词，选「认识」\n思考后想起单词，选「模糊」',
-                      key: const Key('review_stage3_guide'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.textMuted.withValues(alpha: 0.92),
-                        fontSize: 13,
-                        height: 1.65,
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: 36),
+                      Text(
+                        '瞬间想起单词，选「认识」\n思考后想起单词，选「模糊」',
+                        key: const Key('review_stage3_guide'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: theme.textMuted.withValues(alpha: 0.92),
+                          fontSize: 13,
+                          height: 1.65,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    _buildThreeColumnRatingBar(theme),
-                  ],
-                ),
-              ],
+                      const SizedBox(height: 16),
+                      _buildThreeColumnRatingBar(theme),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );

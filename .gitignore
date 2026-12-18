@@ -51,6 +51,10 @@ app.*.map.json
 raw_data/
 scripts/raw_data/
 
+# Local voice packs and raw voice recordings (never commit to Git)
+*.hkvpack
+scripts/raw_data/voices/
+
 # Android signing secrets (never commit keystores or passwords)
 *.jks
 **/*.jks

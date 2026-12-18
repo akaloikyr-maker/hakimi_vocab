@@ -8,7 +8,7 @@ import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
 
 /// Interactive sleeping-cat-on-cat-tree companion widget mounted in the upper-right
-/// whitespace of Learn Stage 1 and Review Stage 2 (4-choice) cards.
+/// whitespace of all Learn (Stage 1–3) and Review (Stage 1–3) quiz cards.
 ///
 /// - Idle sleeping state displays [AppThemePack.sleepingCatPath] with a subtle
 ///   `1.0 -> 1.02` bottom-anchored breathing animation on real devices (paused by

@@ -170,6 +170,16 @@ class AppThemePack {
   final String hissAudioPath;
   final String homeTapAudioPath;
 
+  static const List<String> defaultHomeTapQuotes = [
+    '哼，才不是特意在等你呢，今天的词量可别想偷懒！',
+    '盯——昨天背过的词还记得几个？快点 Review 吧！',
+    '只是路过顺便提醒你，连签断掉我可不会安慰你哦。',
+    '把今天的新词消灭掉，我就勉为其难夸你一句很厉害。',
+    '别一直戳我啦！有这手速，早多记住五个核心词了！',
+    '星光都亮起来了，不完成 Learn 目标可不许偷偷溜走。',
+    '哼，既然都点亮星芒了，今天也乖乖把词背完吧！',
+  ];
+
   static const List<String> defaultCatHissLines = [
     '别吵本喵睡觉！',
     '哈——快去背词！',
@@ -177,6 +187,12 @@ class AppThemePack {
     '戳啥呢，词记住了？',
     '再戳就扣你连签！',
   ];
+
+  static const String defaultLearnSummaryQuote =
+      '星光已为你记下今天的努力，明天记得来复查巩固哦！';
+
+  static const String defaultReviewSummaryQuote =
+      '记忆星轨又稳固了一圈，哈基米为你点亮星芒！';
 
   // Companion persona copy slots.
   final String companionName;
@@ -355,15 +371,7 @@ abstract final class AppThemePacks {
     hissAudioPath: 'assets/audio/hiss.mp3',
     homeTapAudioPath: 'assets/audio/meow.mp3',
     companionName: '哈基米',
-    homeTapQuotes: [
-      '哼，才不是特意在等你呢，今天的词量可别想偷懒！',
-      '盯——昨天背过的词还记得几个？快点 Review 吧！',
-      '只是路过顺便提醒你，连签断掉我可不会安慰你哦。',
-      '把今天的新词消灭掉，我就勉为其难夸你一句很厉害。',
-      '别一直戳我啦！有这手速，早多记住五个核心词了！',
-      '星光都亮起来了，不完成 Learn 目标可不许偷偷溜走。',
-      '哼，既然都点亮星芒了，今天也乖乖把词背完吧！',
-    ],
+    homeTapQuotes: AppThemePack.defaultHomeTapQuotes,
     catHissLines: AppThemePack.defaultCatHissLines,
     planPraiseTemplates: [
       '哟，这么快就把「{plan}」搞定啦？星光帮你记在小本本里了，下一个目标别偷懒！',
@@ -373,9 +381,9 @@ abstract final class AppThemePacks {
       '不错嘛，「{plan}」已经收入星光足迹啦！歇一口气就准备迎接新挑战吧！',
     ],
     learnSummaryHeadline: '本轮新词已点亮',
-    learnSummaryQuote: '星光已为你记下今天的努力，明天记得来复查巩固哦！',
+    learnSummaryQuote: AppThemePack.defaultLearnSummaryQuote,
     reviewSummaryHeadline: '本轮复习已巩固',
-    reviewSummaryQuote: '记忆星轨又稳固了一圈，哈基米为你点亮星芒！',
+    reviewSummaryQuote: AppThemePack.defaultReviewSummaryQuote,
     spellingCompletedSubtitle: '每一个字母都稳稳敲进星轨里啦！',
   );
 
@@ -494,22 +502,8 @@ abstract final class AppThemePacks {
     hissAudioPath: 'assets/audio/hiss.mp3',
     homeTapAudioPath: 'assets/audio/meow.mp3',
     companionName: '哈基米',
-    homeTapQuotes: [
-      '暖灯都替你点好了，还不快把今天的新词拿下！',
-      '盯——趁着夜色刚好，把昨天学过的词再 Review 一遍吧！',
-      '琥珀夜灯下背词最专心了，连签断掉我可不会哄你哦。',
-      '把今天的新词稳稳收进心里，我就勉为其难夸你一句厉害。',
-      '别光顾着戳我啦！有这手速，早多记住五个核心词了！',
-      '暖夜微光都亮着呢，没完成 Learn 目标可不许偷偷开溜。',
-      '哼，既然都坐下来夜读了，今天也乖乖把词背完吧！',
-    ],
-    catHissLines: [
-      '暖灯下别吵我打盹！',
-      '哈——专心背词啦！',
-      '手拿开，本喵要睡了！',
-      '再戳我，这词算你忘！',
-      '哼，夜读不许摸鱼！',
-    ],
+    homeTapQuotes: AppThemePack.defaultHomeTapQuotes,
+    catHissLines: AppThemePack.defaultCatHissLines,
     planPraiseTemplates: [
       '哟，这么快就把「{plan}」搞定啦？暖灯帮你记在小本本里了，下一个目标别偷懒！',
       '哼，还算有点本事嘛，「{plan}」这就拿下了！勉为其难夸你一句很厉害。',
@@ -518,9 +512,9 @@ abstract final class AppThemePacks {
       '不错嘛，「{plan}」已经收入足迹啦！歇一口气就准备迎接新挑战吧！',
     ],
     learnSummaryHeadline: '本轮新词已点亮',
-    learnSummaryQuote: '暖夜微光已记下今天的专注，明天记得回来复查巩固哦！',
+    learnSummaryQuote: AppThemePack.defaultLearnSummaryQuote,
     reviewSummaryHeadline: '本轮复习已巩固',
-    reviewSummaryQuote: '记忆轮廓又清晰了一圈，哈基米为你点亮琥珀星芒！',
+    reviewSummaryQuote: AppThemePack.defaultReviewSummaryQuote,
     spellingCompletedSubtitle: '每一个字母都稳稳落在暖夜星轨里啦！',
   );
 

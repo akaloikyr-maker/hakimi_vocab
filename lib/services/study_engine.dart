@@ -581,6 +581,8 @@ class LearnSessionEngine {
     required List<WordEntry> completedWords,
     required List<WordEntry> masteredWords,
     required int totalMistakeCount,
+    List<LearnStage> recentStages = const [],
+    int? lastAnsweredWordId,
     this.onWordCompleted,
     this.onWordCompletionReverted,
     this.onWordMastered,
@@ -595,6 +597,11 @@ class LearnSessionEngine {
         _totalMistakeCount = totalMistakeCount < 0 ? 0 : totalMistakeCount {
     _completedWords.addAll(completedWords);
     _masteredWords.addAll(masteredWords);
+    _lastAnsweredWordId = lastAnsweredWordId;
+    if (recentStages.isNotEmpty) {
+      final start = math.max(0, recentStages.length - 2);
+      _recentStages.addAll(recentStages.sublist(start));
+    }
   }
 
   /// Callback invoked when a word clears [LearnStage.stage3].
@@ -613,11 +620,15 @@ class LearnSessionEngine {
   /// Maximum number of intervening words before the same word reappears (default 7).
   final int maxInterleaveGap;
 
+  static const int _antiStreakLookahead = 4;
+
   final math.Random _random;
   final int _totalInitialWords;
   final List<LearnQueueItem> _queue;
   final List<WordEntry> _completedWords = <WordEntry>[];
   final List<WordEntry> _masteredWords = <WordEntry>[];
+  final List<LearnStage> _recentStages = <LearnStage>[];
+  int? _lastAnsweredWordId;
   int _totalMistakeCount = 0;
 
   LearnDetailState? _activeDetail;
@@ -670,11 +681,165 @@ class LearnSessionEngine {
   }
 
   int _insertWithGap(LearnQueueItem item) {
-    final span = maxInterleaveGap - minInterleaveGap + 1;
-    final desiredGap = minInterleaveGap + _random.nextInt(span);
-    final insertIndex = math.min(desiredGap, _queue.length);
+    if (_queue.isEmpty) {
+      _queue.add(item);
+      return 0;
+    }
+
+    if (_queue.length < minInterleaveGap) {
+      final tailIndex = _queue.length;
+      _queue.add(item);
+      return tailIndex;
+    }
+
+    final minCandidate = minInterleaveGap;
+    final maxCandidate = math.min(maxInterleaveGap, _queue.length);
+    final midPoint = (minCandidate + maxCandidate) / 2.0;
+
+    var bestScore = -1 << 30;
+    var bestDistFromMid = double.infinity;
+    final bestIndices = <int>[];
+
+    for (var idx = minCandidate; idx <= maxCandidate; idx++) {
+      final score = _scoreInsertionIndex(item, idx);
+      final distFromMid = (idx - midPoint).abs();
+      if (score > bestScore ||
+          (score == bestScore && distFromMid < bestDistFromMid - 1e-9)) {
+        bestScore = score;
+        bestDistFromMid = distFromMid;
+        bestIndices
+          ..clear()
+          ..add(idx);
+      } else if (score == bestScore &&
+          (distFromMid - bestDistFromMid).abs() <= 1e-9) {
+        bestIndices.add(idx);
+      }
+    }
+
+    final insertIndex = bestIndices.length == 1
+        ? bestIndices.first
+        : bestIndices[_random.nextInt(bestIndices.length)];
     _queue.insert(insertIndex, item);
     return insertIndex;
+  }
+
+  /// Scores a candidate insertion slot [index] to prevent same-stage clumping
+  /// while preserving strict same-word non-adjacency and natural stage alternation.
+  int _scoreInsertionIndex(LearnQueueItem item, int index) {
+    final prev = index > 0 ? _queue[index - 1] : null;
+    final prev2 = index > 1 ? _queue[index - 2] : null;
+    final next = index < _queue.length ? _queue[index] : null;
+    final next2 = index + 1 < _queue.length ? _queue[index + 1] : null;
+
+    var score = 0;
+
+    if ((prev != null && prev.word.id == item.word.id) ||
+        (next != null && next.word.id == item.word.id) ||
+        (index == 0 && _lastAnsweredWordId == item.word.id)) {
+      score -= 10000;
+    }
+
+    var leftRun = 0;
+    if (prev != null && prev.stage == item.stage) {
+      leftRun = 1;
+      if (prev2 != null && prev2.stage == item.stage) {
+        leftRun = 2;
+      }
+    }
+    var rightRun = 0;
+    if (next != null && next.stage == item.stage) {
+      rightRun = 1;
+      if (next2 != null && next2.stage == item.stage) {
+        rightRun = 2;
+      }
+    }
+
+    final runLength = leftRun + 1 + rightRun;
+    if (runLength >= 3) {
+      score -= 500 + (runLength - 3) * 100;
+    } else if (runLength == 2) {
+      score -= 100;
+    }
+
+    final prevDiff = prev != null && prev.stage != item.stage;
+    final nextDiff = next != null && next.stage != item.stage;
+
+    if (prevDiff && nextDiff) {
+      score += 80;
+      if (prev.stage == next.stage) {
+        score += 30;
+      } else {
+        score += 15;
+      }
+    } else if (prevDiff && next == null) {
+      score += 35;
+    } else if (nextDiff && prev == null) {
+      score += 35;
+    } else if (prevDiff || nextDiff) {
+      score += 10;
+    }
+
+    return score;
+  }
+
+  void _recordAnsweredCard(int wordId, LearnStage stage) {
+    _lastAnsweredWordId = wordId;
+    _recentStages.add(stage);
+    if (_recentStages.length > 2) {
+      _recentStages.removeAt(0);
+    }
+  }
+
+  /// Lightweight pre-presentation look-ahead that prevents back-to-back same
+  /// words and breaks up imminent 3+ same-stage streaks by promoting the nearest
+  /// different-stage card within the next 1..4 queue positions.
+  void _adjustHeadForAntiStreak() {
+    if (_queue.length <= 1) return;
+
+    final head = _queue.first;
+
+    if (_lastAnsweredWordId != null && head.word.id == _lastAnsweredWordId) {
+      int? fallbackIndex;
+      for (var i = 1; i < _queue.length; i++) {
+        final candidate = _queue[i];
+        if (candidate.word.id == _lastAnsweredWordId) continue;
+        fallbackIndex ??= i;
+        if (i <= _antiStreakLookahead && candidate.stage != head.stage) {
+          final promoted = _queue.removeAt(i);
+          _queue.insert(0, promoted);
+          return;
+        }
+      }
+      if (fallbackIndex != null) {
+        final promoted = _queue.removeAt(fallbackIndex);
+        _queue.insert(0, promoted);
+      }
+      return;
+    }
+
+    final wouldBeThirdSameStage = _recentStages.length >= 2 &&
+        _recentStages[_recentStages.length - 1] == head.stage &&
+        _recentStages[_recentStages.length - 2] == head.stage;
+    final wouldFeedMidQueueCluster = _recentStages.isNotEmpty &&
+        _recentStages.last == head.stage &&
+        _queue.length >= 3 &&
+        _queue[1].stage == head.stage &&
+        _queue[2].stage == head.stage;
+
+    if (!wouldBeThirdSameStage && !wouldFeedMidQueueCluster) {
+      return;
+    }
+
+    final scanLimit = math.min(_antiStreakLookahead, _queue.length - 1);
+    for (var i = 1; i <= scanLimit; i++) {
+      final candidate = _queue[i];
+      if (candidate.stage != head.stage &&
+          candidate.word.id != _lastAnsweredWordId) {
+        final promoted = _queue.removeAt(i);
+        _queue.insert(0, promoted);
+        return;
+      }
+    }
   }
 
   void _ensureReadyForCardInput() {
@@ -753,6 +918,7 @@ class LearnSessionEngine {
 
     final current = _queue.removeAt(0);
     _lastSubmittedItem = current;
+    _recordAnsweredCard(current.word.id, current.stage);
 
     if (!passed) {
       _totalMistakeCount++;
@@ -907,6 +1073,7 @@ class LearnSessionEngine {
     if (!showingDetail) return false;
     _activeDetail = null;
     _lastSubmittedItem = null;
+    _adjustHeadForAntiStreak();
     return true;
   }
 
@@ -952,6 +1119,11 @@ class LearnSessionEngine {
           _masteredWords.map((w) => w.id).toList(growable: false),
       'completedWordCount': _completedWords.length,
       'finishedWordCount': finishedWordCount,
+      if (_recentStages.isNotEmpty)
+        'recentStages':
+            _recentStages.map((stage) => stage.name).toList(growable: false),
+      if (_lastAnsweredWordId != null)
+        'lastAnsweredWordId': _lastAnsweredWordId,
       if (pendingCommitWordIds.isNotEmpty)
         'pendingCommitWordIds': List<int>.unmodifiable(pendingCommitWordIds),
     };
@@ -1059,12 +1231,29 @@ class LearnSessionEngine {
     final totalMistakeCount =
         math.max(0, _parseJsonInt(json['totalMistakeCount']) ?? 0);
 
+    final restoredRecentStages = <LearnStage>[];
+    final rawRecentStages = json['recentStages'];
+    if (rawRecentStages is List) {
+      for (final entry in rawRecentStages) {
+        final parsed = entry is String ? LearnStage.fromName(entry) : null;
+        if (parsed != null) {
+          restoredRecentStages.add(parsed);
+        }
+      }
+      if (restoredRecentStages.length > 2) {
+        restoredRecentStages.removeRange(0, restoredRecentStages.length - 2);
+      }
+    }
+    final restoredLastWordId = _parseJsonInt(json['lastAnsweredWordId']);
+
     return LearnSessionEngine._restored(
       totalInitialWords: totalInitialWords,
       queue: restoredQueue,
       completedWords: completedWords,
       masteredWords: masteredWords,
       totalMistakeCount: totalMistakeCount,
+      recentStages: restoredRecentStages,
+      lastAnsweredWordId: restoredLastWordId,
       onWordCompleted: onWordCompleted,
       onWordCompletionReverted: onWordCompletionReverted,
       onWordMastered: onWordMastered,

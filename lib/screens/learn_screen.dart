@@ -903,90 +903,108 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     );
   }
 
+  static const double _catTreeSafeRightInset = 88.0;
+  static const double _catTreeTopOffset = -14.0;
+
+  /// Mounts [SleepingCatWidget] in the upper-right whitespace as a zero-height
+  /// overlay so quiz options and recall buttons never shift downward.
+  Widget _wrapStageWithCatTree({
+    required Key catKey,
+    required Widget child,
+  }) {
+    if (!_showCatTree) return child;
+    return Stack(
+      clipBehavior: Clip.none,
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        Positioned(
+          top: _catTreeTopOffset,
+          right: 0,
+          child: SleepingCatWidget(key: catKey),
+        ),
+      ],
+    );
+  }
+
   /// Stage 1: EN word -> 4 spacious two-line dark CN option cards + bottom `看答案`.
   Widget _buildStage1(LearnQueueItem item, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final headerColumn = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _buildWordHeader(
-          item,
-          theme,
-          wordKey: const Key('learn_stage1_word'),
-          compactForCatTree: _showCatTree,
-        ),
-        const SizedBox(height: 18),
-        Text(
-          '先回想词义再选择，想不起来『看答案』',
-          key: const Key('learn_stage1_hint'),
-          style: TextStyle(
-            color: theme.textMuted.withValues(alpha: 0.92),
-            fontSize: 13.5,
-            height: 1.45,
+    final headerColumn = Padding(
+      padding: EdgeInsets.only(right: _showCatTree ? _catTreeSafeRightInset : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildWordHeader(
+            item,
+            theme,
+            wordKey: const Key('learn_stage1_word'),
+            compactForCatTree: _showCatTree,
           ),
-        ),
-      ],
+          const SizedBox(height: 18),
+          Text(
+            '先回想词义再选择，想不起来『看答案』',
+            key: const Key('learn_stage1_hint'),
+            style: TextStyle(
+              color: theme.textMuted.withValues(alpha: 0.92),
+              fontSize: 13.5,
+              height: 1.45,
+            ),
+          ),
+        ],
+      ),
     );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 16, 22, 18 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 34 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_showCatTree)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(child: headerColumn),
-                      const SizedBox(width: 10),
-                      const SleepingCatWidget(
-                        key: Key('learn_stage1_sleeping_cat'),
-                      ),
-                    ],
-                  )
-                else
+          child: _wrapStageWithCatTree(
+            catKey: const Key('learn_stage1_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 34 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   headerColumn,
-                Padding(
-                  padding: EdgeInsets.only(top: _showCatTree ? 22 : 28),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < _currentOptions.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 12),
-                        StudyChoiceOptionCard(
-                          key: Key('learn_option_$i'),
-                          translation: _currentOptions[i].translation,
-                          visualState: _optionVisualState(i),
-                          onTap: _selectedOptionIndex == null
-                              ? () => _handleOptionTap(i)
-                              : null,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < _currentOptions.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 12),
+                          StudyChoiceOptionCard(
+                            key: Key('learn_option_$i'),
+                            translation: _currentOptions[i].translation,
+                            visualState: _optionVisualState(i),
+                            onTap: _selectedOptionIndex == null
+                                ? () => _handleOptionTap(i)
+                                : null,
+                          ),
+                        ],
+                        const SizedBox(height: 18),
+                        Center(
+                          child: StudyUnderlineActionButton(
+                            key: const Key('learn_reveal_answer_btn'),
+                            label: '看答案',
+                            indicatorColor: studyErrorCoral,
+                            filledSurface: false,
+                            onTap: _selectedOptionIndex == null
+                                ? _handleRevealAnswer
+                                : null,
+                          ),
                         ),
                       ],
-                      const SizedBox(height: 18),
-                      Center(
-                        child: StudyUnderlineActionButton(
-                          key: const Key('learn_reveal_answer_btn'),
-                          label: '看答案',
-                          indicatorColor: studyErrorCoral,
-                          filledSurface: false,
-                          onTap: _selectedOptionIndex == null
-                              ? _handleRevealAnswer
-                              : null,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -1009,89 +1027,98 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 16, 22, 22 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildWordHeader(
-                      item,
-                      theme,
-                      wordKey: const Key('learn_stage2_word'),
+          child: _wrapStageWithCatTree(
+            catKey: const Key('learn_stage2_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(
+                      right: _showCatTree ? _catTreeSafeRightInset : 0,
                     ),
-                    const SizedBox(height: 20),
-                    const StudyBlurredBars(
-                      key: Key('learn_stage2_blurred_bars'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildWordHeader(
+                          item,
+                          theme,
+                          wordKey: const Key('learn_stage2_word'),
+                          compactForCatTree: _showCatTree,
+                        ),
+                        const SizedBox(height: 20),
+                        const StudyBlurredBars(
+                          key: Key('learn_stage2_blurred_bars'),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (contextEn.isNotEmpty)
-                        Container(
-                          key: const Key('learn_stage2_context_card'),
-                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
-                          decoration: BoxDecoration(
-                            color: theme.surfaceCard.withValues(alpha: 0.72),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.06),
-                              width: 0.8,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (contextEn.isNotEmpty)
+                          Container(
+                            key: const Key('learn_stage2_context_card'),
+                            padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+                            decoration: BoxDecoration(
+                              color: theme.surfaceCard.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.06),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: StudyHighlightedEnglishText(
+                              text: contextEn,
+                              highlightRegex: highlightRegex,
+                              fontSize: 16,
                             ),
                           ),
-                          child: StudyHighlightedEnglishText(
-                            text: contextEn,
-                            highlightRegex: highlightRegex,
-                            fontSize: 16,
+                        const SizedBox(height: 24),
+                        Center(
+                          child: _Stage2HintBulbButton(
+                            key: const Key('learn_stage2_hint_btn'),
+                            onTap: () {
+                              AppHaptics.selectionClick();
+                              _handleSpeak(
+                                word.word,
+                                language: _accent.ttsLanguage,
+                              );
+                            },
                           ),
                         ),
-                      const SizedBox(height: 24),
-                      Center(
-                        child: _Stage2HintBulbButton(
-                          key: const Key('learn_stage2_hint_btn'),
-                          onTap: () {
-                            AppHaptics.selectionClick();
-                            _handleSpeak(
-                              word.word,
-                              language: _accent.ttsLanguage,
-                            );
-                          },
+                      ],
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StudyUnderlineActionButton(
+                          key: const Key('learn_btn_know'),
+                          label: '认识',
+                          indicatorColor: theme.successColor,
+                          onTap: () => _handleRecallJudgment(recognized: true),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: StudyUnderlineActionButton(
+                          key: const Key('learn_btn_forgot'),
+                          label: '不认识',
+                          indicatorColor: studyErrorCoral,
+                          onTap: () => _handleRecallJudgment(recognized: false),
                         ),
                       ),
                     ],
                   ),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: StudyUnderlineActionButton(
-                        key: const Key('learn_btn_know'),
-                        label: '认识',
-                        indicatorColor: theme.successColor,
-                        onTap: () => _handleRecallJudgment(recognized: true),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: StudyUnderlineActionButton(
-                        key: const Key('learn_btn_forgot'),
-                        label: '不认识',
-                        indicatorColor: studyErrorCoral,
-                        onTap: () => _handleRecallJudgment(recognized: false),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -1108,70 +1135,79 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(22, 16, 22, 22 + bottomInset),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildWordHeader(
-                      item,
-                      theme,
-                      wordKey: const Key('learn_stage3_word'),
+          child: _wrapStageWithCatTree(
+            catKey: const Key('learn_stage3_sleeping_cat'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - 38 - bottomInset),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(
+                      right: _showCatTree ? _catTreeSafeRightInset : 0,
                     ),
-                    const SizedBox(height: 20),
-                    const StudyBlurredBars(
-                      key: Key('learn_stage3_blurred_bars'),
-                    ),
-                  ],
-                ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(height: 36),
-                    Text(
-                      '本词最后一关 😊：请在无提示的情况下判断',
-                      key: const Key('learn_stage3_hint'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.textMuted.withValues(alpha: 0.92),
-                        fontSize: 13.5,
-                        height: 1.45,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: StudyUnderlineActionButton(
-                            key: const Key('learn_btn_know'),
-                            label: '认识',
-                            indicatorColor: theme.successColor,
-                            onTap: () =>
-                                _handleRecallJudgment(recognized: true),
-                          ),
+                        _buildWordHeader(
+                          item,
+                          theme,
+                          wordKey: const Key('learn_stage3_word'),
+                          compactForCatTree: _showCatTree,
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: StudyUnderlineActionButton(
-                            key: const Key('learn_btn_forgot'),
-                            label: '不认识',
-                            indicatorColor: studyErrorCoral,
-                            onTap: () =>
-                                _handleRecallJudgment(recognized: false),
-                          ),
+                        const SizedBox(height: 20),
+                        const StudyBlurredBars(
+                          key: Key('learn_stage3_blurred_bars'),
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(height: 36),
+                      Text(
+                        '本词最后一关 😊：请在无提示的情况下判断',
+                        key: const Key('learn_stage3_hint'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: theme.textMuted.withValues(alpha: 0.92),
+                          fontSize: 13.5,
+                          height: 1.45,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: StudyUnderlineActionButton(
+                              key: const Key('learn_btn_know'),
+                              label: '认识',
+                              indicatorColor: theme.successColor,
+                              onTap: () =>
+                                  _handleRecallJudgment(recognized: true),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: StudyUnderlineActionButton(
+                              key: const Key('learn_btn_forgot'),
+                              label: '不认识',
+                              indicatorColor: studyErrorCoral,
+                              onTap: () =>
+                                  _handleRecallJudgment(recognized: false),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );
