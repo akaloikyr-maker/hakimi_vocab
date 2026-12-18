@@ -61,6 +61,7 @@ class WordProgress {
     this.reps = 0,
     int? lapses,
     int? lapseCount,
+    this.wrongCount = 0,
     this.stage = 0,
     this.learnedDate,
     this.lastReviewedAt,
@@ -90,6 +91,9 @@ class WordProgress {
   /// Cumulative forgot/lapse count (`lapse_count` in `word_progress`).
   final int lapseCount;
 
+  /// Cumulative wrong/vague/forgot mistake count (`wrong_count` in `word_progress`).
+  final int wrongCount;
+
   /// Current spaced-repetition stage (`0` for unlearned, `1..9` for scheduled words).
   final int stage;
 
@@ -113,6 +117,7 @@ class WordProgress {
     int? reps,
     int? lapses,
     int? lapseCount,
+    int? wrongCount,
     int? stage,
     String? learnedDate,
     bool clearLearnedDate = false,
@@ -136,6 +141,7 @@ class WordProgress {
       reps: reps ?? this.reps,
       lapses: resolvedLapseCount,
       lapseCount: resolvedLapseCount,
+      wrongCount: wrongCount ?? this.wrongCount,
       stage: stage ?? this.stage,
       learnedDate:
           clearLearnedDate ? null : (learnedDate ?? this.learnedDate),
@@ -161,6 +167,8 @@ class WordProgress {
         rawLapseCount != null && (rawLapses == null || rawLapseCount >= rawLapses)
             ? rawLapseCount
             : (rawLapses ?? rawLapseCount ?? 0);
+    final rawWrongCount = map['wrong_count'] as int?;
+    final resolvedWrongCount = rawWrongCount ?? resolvedLapseCount;
 
     return WordProgress(
       wordId: (map['word_id'] as int?) ?? 0,
@@ -171,6 +179,7 @@ class WordProgress {
       reps: (map['reps'] as int?) ?? 0,
       lapses: resolvedLapseCount,
       lapseCount: resolvedLapseCount,
+      wrongCount: resolvedWrongCount < 0 ? 0 : resolvedWrongCount,
       stage: (map['stage'] as int?) ?? 0,
       learnedDate:
           (rawLearnedDate != null && rawLearnedDate.isNotEmpty)
@@ -201,6 +210,7 @@ class WordProgress {
       'learned_date': learnedDate,
       'last_reviewed_at': lastReviewedAt?.toUtc().millisecondsSinceEpoch,
       'lapse_count': lapseCount,
+      'wrong_count': wrongCount,
     };
   }
 }
@@ -254,6 +264,89 @@ class DailyLog {
         'new_count': newCount,
         'review_count': reviewCount,
       };
+}
+
+/// Daily study analytics log (`daily_study_logs` table, v0.6.0).
+class DailyStudyLog {
+  const DailyStudyLog({
+    required this.date,
+    this.learnCount = 0,
+    this.reviewCount = 0,
+    this.durationSeconds = 0,
+  });
+
+  /// Calendar date string in `yyyy-MM-dd` format (primary key).
+  final String date;
+  final int learnCount;
+  final int reviewCount;
+  final int durationSeconds;
+
+  int get totalWordCount => learnCount + reviewCount;
+
+  /// Rounded whole minutes spent studying on [date].
+  int get durationMinutes =>
+      durationSeconds <= 0 ? 0 : (durationSeconds / 60).round();
+
+  DailyStudyLog copyWith({
+    int? learnCount,
+    int? reviewCount,
+    int? durationSeconds,
+  }) {
+    return DailyStudyLog(
+      date: date,
+      learnCount: learnCount ?? this.learnCount,
+      reviewCount: reviewCount ?? this.reviewCount,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+    );
+  }
+
+  factory DailyStudyLog.fromMap(Map<String, Object?> map) {
+    final learn = (map['learn_count'] as int?) ?? 0;
+    final review = (map['review_count'] as int?) ?? 0;
+    final duration = (map['duration_seconds'] as int?) ?? 0;
+    return DailyStudyLog(
+      date: (map['date'] as String?) ?? '',
+      learnCount: learn < 0 ? 0 : learn,
+      reviewCount: review < 0 ? 0 : review,
+      durationSeconds: duration < 0 ? 0 : duration,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        'date': date,
+        'learn_count': learnCount,
+        'review_count': reviewCount,
+        'duration_seconds': durationSeconds,
+      };
+}
+
+/// Aggregated study overview metrics displayed on Profile and Stats Overview.
+class StudyStatsSummary {
+  const StudyStatsSummary({
+    this.todayLearnCount = 0,
+    this.todayReviewCount = 0,
+    this.totalLearnedWords = 0,
+    this.todayDurationSeconds = 0,
+    this.totalDurationSeconds = 0,
+    this.checkedInStreak = 0,
+    this.totalCheckedInDays = 0,
+  });
+
+  final int todayLearnCount;
+  final int todayReviewCount;
+  final int totalLearnedWords;
+  final int todayDurationSeconds;
+  final int totalDurationSeconds;
+  final int checkedInStreak;
+  final int totalCheckedInDays;
+
+  int get todayTotalWords => todayLearnCount + todayReviewCount;
+
+  int get todayDurationMinutes =>
+      todayDurationSeconds <= 0 ? 0 : (todayDurationSeconds / 60).round();
+
+  int get totalDurationMinutes =>
+      totalDurationSeconds <= 0 ? 0 : (totalDurationSeconds / 60).round();
 }
 
 /// User-created custom vocabulary entry (`custom_words` table).

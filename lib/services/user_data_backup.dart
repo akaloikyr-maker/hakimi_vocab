@@ -140,9 +140,10 @@ class UserDataBackup {
     required this.dailyLogRows,
     required this.customWordRows,
     required this.userPlanRows,
+    this.dailyStudyLogRows = const [],
   });
 
-  static const int currentSchemaVersion = 1;
+  static const int currentSchemaVersion = 2;
   static const String backupFormatId = 'hakimi_vocab_user_backup';
 
   static const Set<String> _validStatusValues = {
@@ -163,6 +164,7 @@ class UserDataBackup {
   final List<Map<String, Object?>> dailyLogRows;
   final List<Map<String, Object?>> customWordRows;
   final List<Map<String, Object?>> userPlanRows;
+  final List<Map<String, Object?>> dailyStudyLogRows;
 
   /// Generates default backup file name `hakimi_backup_YYYYMMDD_HHmm.json`.
   static String defaultBackupFileName([DateTime? now]) {
@@ -220,6 +222,7 @@ class UserDataBackup {
       'tables': {
         'word_progress': wordProgressRows,
         'daily_logs': dailyLogRows,
+        'daily_study_logs': dailyStudyLogRows,
         'custom_words': customWordRows,
         'user_plans': userPlanRows,
       },
@@ -286,6 +289,10 @@ class UserDataBackup {
 
     final wordProgressRows = _parseWordProgressRows(tables['word_progress']);
     final dailyLogRows = _parseDailyLogRows(tables['daily_logs']);
+    final dailyStudyLogRows = _parseDailyStudyLogRows(
+      tables['daily_study_logs'],
+      fallbackDailyLogRows: dailyLogRows,
+    );
     final customWordRows = _parseCustomWordRows(tables['custom_words']);
     final userPlanRows = _parseUserPlanRows(tables['user_plans']);
 
@@ -297,6 +304,9 @@ class UserDataBackup {
         wordProgressRows,
       ),
       dailyLogRows: List<Map<String, Object?>>.unmodifiable(dailyLogRows),
+      dailyStudyLogRows: List<Map<String, Object?>>.unmodifiable(
+        dailyStudyLogRows,
+      ),
       customWordRows: List<Map<String, Object?>>.unmodifiable(customWordRows),
       userPlanRows: List<Map<String, Object?>>.unmodifiable(userPlanRows),
     );
@@ -336,6 +346,8 @@ class UserDataBackup {
       final lapses = (_readOptionalInt(map['lapses']) ?? 0).clamp(0, 1000000);
       final lapseCount =
           (_readOptionalInt(map['lapse_count']) ?? lapses).clamp(0, 1000000);
+      final wrongCount =
+          (_readOptionalInt(map['wrong_count']) ?? lapseCount).clamp(0, 1000000);
       final stage = (_readOptionalInt(map['stage']) ?? 0).clamp(0, 99);
       final isStarred = _readFlagInt(map['is_starred']);
       final updatedAtRaw = (map['updated_at'] as String?)?.trim();
@@ -366,6 +378,7 @@ class UserDataBackup {
             : null,
         'last_reviewed_at': _readOptionalInt(map['last_reviewed_at']),
         'lapse_count': lapseCount,
+        'wrong_count': wrongCount,
       });
     }
     return rows;
@@ -402,6 +415,59 @@ class UserDataBackup {
             (_readOptionalInt(map['new_count']) ?? 0).clamp(0, 1000000),
         'review_count':
             (_readOptionalInt(map['review_count']) ?? 0).clamp(0, 1000000),
+      });
+    }
+    return rows;
+  }
+
+  static List<Map<String, Object?>> _parseDailyStudyLogRows(
+    Object? raw, {
+    required List<Map<String, Object?>> fallbackDailyLogRows,
+  }) {
+    if (raw == null) {
+      // Legacy v1 backup compatibility: backfill daily_study_logs from daily_logs.
+      return [
+        for (final row in fallbackDailyLogRows)
+          {
+            'date': row['date_str'],
+            'learn_count':
+                (_readOptionalInt(row['new_count']) ?? 0).clamp(0, 1000000),
+            'review_count':
+                (_readOptionalInt(row['review_count']) ?? 0).clamp(0, 1000000),
+            'duration_seconds': 0,
+          },
+      ];
+    }
+    if (raw is! List) {
+      throw const BackupValidationException('备份文件中的 daily_study_logs 表格式无效');
+    }
+    final rows = <Map<String, Object?>>[];
+    final seenDates = <String>{};
+
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! Map) {
+        throw BackupValidationException('daily_study_logs 第 ${i + 1} 条记录损坏');
+      }
+      final map = Map<String, dynamic>.from(item);
+      final dateStr = (map['date'] as String?)?.trim() ?? '';
+      if (dateStr.isEmpty) {
+        throw BackupValidationException(
+          'daily_study_logs 第 ${i + 1} 条记录缺少有效的 date',
+        );
+      }
+
+      if (!seenDates.add(dateStr)) {
+        rows.removeWhere((r) => r['date'] == dateStr);
+      }
+      rows.add({
+        'date': dateStr,
+        'learn_count':
+            (_readOptionalInt(map['learn_count']) ?? 0).clamp(0, 1000000),
+        'review_count':
+            (_readOptionalInt(map['review_count']) ?? 0).clamp(0, 1000000),
+        'duration_seconds':
+            (_readOptionalInt(map['duration_seconds']) ?? 0).clamp(0, 8640000),
       });
     }
     return rows;

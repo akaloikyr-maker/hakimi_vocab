@@ -8,6 +8,7 @@ import '../models/vocab_models.dart';
 import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
 import '../services/study_session_persistence.dart';
+import '../services/study_stats_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -82,11 +83,13 @@ class _ReviewScreenState extends State<ReviewScreen>
   String? _detailStatusText;
   Color _detailStatusColor = HakimiColors.starCyan;
   WordEntry? _lastCompletedWord;
+  final ForegroundStudyTimer _studyTimer = ForegroundStudyTimer();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _studyTimer.start();
     _loadSession();
   }
 
@@ -95,21 +98,52 @@ class _ReviewScreenState extends State<ReviewScreen>
     WidgetsBinding.instance.removeObserver(this);
     _choiceTimer?.cancel();
     _stopWordAudio();
+    _flushStudyDuration(pauseAfterFlush: true, notifyParent: false);
     _persistSessionSnapshot();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _studyTimer.onAppLifecycleStateChanged(state);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _flushStudyDuration(pauseAfterFlush: true);
       _persistSessionSnapshot();
     }
+  }
+
+  void _flushStudyDuration({
+    bool pauseAfterFlush = false,
+    bool notifyParent = true,
+  }) {
+    final seconds = _studyTimer.flushSeconds(pauseAfterFlush: pauseAfterFlush);
+    if (seconds <= 0) return;
+    final analytics = widget.repository.analytics;
+    if (analytics == null) return;
+    unawaited(
+      analytics.addStudyDurationSeconds(seconds, now: widget.now).then((_) {
+        if (notifyParent && mounted) {
+          widget.onDataMutated?.call();
+        }
+      }).catchError((_) {}),
+    );
+  }
+
+  void _recordWrongAttempt(WordEntry word) {
+    final analytics = widget.repository.analytics;
+    if (analytics == null) return;
+    unawaited(
+      analytics
+          .recordWordWrongAttempt(word.id, now: widget.now)
+          .catchError((_) {}),
+    );
   }
 
   Future<void> _loadSession() async {
     _choiceTimer?.cancel();
     _stopWordAudio();
+    _studyTimer.start();
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -394,6 +428,7 @@ class _ReviewScreenState extends State<ReviewScreen>
       if (!mounted) return;
 
       if (engine.isFinished) {
+        _flushStudyDuration(pauseAfterFlush: true);
         unawaited(StudySessionPersistence.clearReviewSnapshot());
         setState(() {
           _currentOptions = const [];
@@ -441,6 +476,9 @@ class _ReviewScreenState extends State<ReviewScreen>
           outcome: dbOutcome,
         );
       } else {
+        if (rating == ReviewRating.vague || rating == ReviewRating.forgot) {
+          _recordWrongAttempt(stepOutcome.word);
+        }
         (statusText, statusColor) = _formatRescueStatus(stepOutcome);
       }
 
@@ -529,6 +567,9 @@ class _ReviewScreenState extends State<ReviewScreen>
     _choiceTimer = Timer(delay, () {
       if (!mounted) return;
       final outcome = engine.submitRescueChoiceAnswer(selected);
+      if (!outcome.passedStage) {
+        _recordWrongAttempt(outcome.word);
+      }
       _hasSessionProgress = true;
       final (statusText, statusColor) = _formatRescueStatus(outcome);
       setState(() {
@@ -553,6 +594,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     AppHaptics.selectionClick();
     _choiceTimer?.cancel();
     final outcome = engine.submitRescueRevealAnswer();
+    _recordWrongAttempt(outcome.word);
     _hasSessionProgress = true;
     final (statusText, statusColor) = _formatRescueStatus(outcome);
     setState(() {
@@ -578,6 +620,7 @@ class _ReviewScreenState extends State<ReviewScreen>
     });
 
     if (engine.isFinished) {
+      _flushStudyDuration(pauseAfterFlush: true);
       unawaited(StudySessionPersistence.clearReviewSnapshot());
       setState(() {
         _currentOptions = const [];
@@ -684,6 +727,7 @@ class _ReviewScreenState extends State<ReviewScreen>
                     backButtonKey: const Key('review_back_btn'),
                     onBack: () {
                       _stopWordAudio();
+                      _flushStudyDuration(pauseAfterFlush: true);
                       _persistSessionSnapshot();
                       Navigator.of(context).pop();
                     },

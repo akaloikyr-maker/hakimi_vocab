@@ -8,6 +8,7 @@ import '../models/vocab_models.dart';
 import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
 import '../services/study_session_persistence.dart';
+import '../services/study_stats_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -83,11 +84,13 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
   Timer? _choiceTimer;
 
   WordEntry? _lastCompletedWord;
+  final ForegroundStudyTimer _studyTimer = ForegroundStudyTimer();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _studyTimer.start();
     _loadSession();
   }
 
@@ -96,21 +99,52 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _choiceTimer?.cancel();
     _stopWordAudio();
+    _flushStudyDuration(pauseAfterFlush: true, notifyParent: false);
     _persistSessionSnapshot();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _studyTimer.onAppLifecycleStateChanged(state);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _flushStudyDuration(pauseAfterFlush: true);
       _persistSessionSnapshot();
     }
+  }
+
+  void _flushStudyDuration({
+    bool pauseAfterFlush = false,
+    bool notifyParent = true,
+  }) {
+    final seconds = _studyTimer.flushSeconds(pauseAfterFlush: pauseAfterFlush);
+    if (seconds <= 0) return;
+    final analytics = widget.repository.analytics;
+    if (analytics == null) return;
+    unawaited(
+      analytics.addStudyDurationSeconds(seconds, now: widget.now).then((_) {
+        if (notifyParent && mounted) {
+          widget.onDataMutated?.call();
+        }
+      }).catchError((_) {}),
+    );
+  }
+
+  void _recordWrongAttempt(WordEntry word) {
+    final analytics = widget.repository.analytics;
+    if (analytics == null) return;
+    unawaited(
+      analytics
+          .recordWordWrongAttempt(word.id, now: widget.now)
+          .catchError((_) {}),
+    );
   }
 
   Future<void> _loadSession({int? overrideGoal}) async {
     _choiceTimer?.cancel();
     _stopWordAudio();
+    _studyTimer.start();
     if (overrideGoal != null) {
       await StudySessionPersistence.clearLearnSnapshot();
     }
@@ -428,6 +462,7 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     _persistingStep = true;
     try {
       await _commitPendingCompletionIfNeeded();
+      _flushStudyDuration(pauseAfterFlush: true);
       _persistSessionSnapshot();
     } finally {
       _persistingStep = false;
@@ -487,6 +522,7 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
       if (!mounted) return;
 
       if (engine.isFinished) {
+        _flushStudyDuration(pauseAfterFlush: true);
         unawaited(StudySessionPersistence.clearLearnSnapshot());
         setState(() {
           _currentOptions = const [];
@@ -529,6 +565,9 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     _choiceTimer = Timer(delay, () {
       if (!mounted) return;
       final outcome = engine.submitChoiceAnswer(selected);
+      if (!outcome.passed) {
+        _recordWrongAttempt(outcome.word);
+      }
       _hasSessionProgress = true;
       setState(() {
         _selectedOptionIndex = null;
@@ -550,6 +589,7 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     AppHaptics.selectionClick();
     _choiceTimer?.cancel();
     final outcome = engine.submitRevealAnswer();
+    _recordWrongAttempt(outcome.word);
     _hasSessionProgress = true;
     setState(() {
       _selectedOptionIndex = null;
@@ -564,6 +604,9 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     if (engine == null || engine.showingDetail || _persistingStep) return;
     AppHaptics.selectionClick();
     final outcome = engine.submitRecallJudgment(recognized: recognized);
+    if (!recognized) {
+      _recordWrongAttempt(outcome.word);
+    }
     _hasSessionProgress = true;
     setState(() {});
     _persistSessionSnapshot();
@@ -574,7 +617,11 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
     final engine = _engine;
     if (engine == null || !engine.canUndoAsWrong || _persistingStep) return;
     AppHaptics.selectionClick();
+    final detailWord = engine.activeDetail?.word;
     engine.undoLastPassAsWrong();
+    if (detailWord != null) {
+      _recordWrongAttempt(detailWord);
+    }
     _hasSessionProgress = true;
     setState(() {});
     _persistSessionSnapshot();
@@ -594,6 +641,7 @@ class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
       if (!mounted) return;
 
       if (engine.isFinished) {
+        _flushStudyDuration(pauseAfterFlush: true);
         unawaited(StudySessionPersistence.clearLearnSnapshot());
         setState(() {
           _currentOptions = const [];

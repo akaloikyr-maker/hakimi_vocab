@@ -14,6 +14,7 @@ import '../theme/app_theme_pack.dart';
 import '../utils/app_haptics.dart';
 import 'study_engine.dart';
 import 'study_session_persistence.dart';
+import 'study_stats_service.dart';
 import 'user_data_backup.dart';
 
 /// Singleton database service managing:
@@ -36,7 +37,7 @@ class DatabaseHelper {
   static const int expectedVocabSchemaVersion = 3;
 
   /// SQLite schema version of `user_data.db`.
-  static const int userDbVersion = 3;
+  static const int userDbVersion = 4;
 
   static const String _prefVocabSchemaVersion = 'vocab_db_schema_version';
   static const String _prefVocabBuiltAt = 'vocab_db_built_at';
@@ -143,7 +144,7 @@ class DatabaseHelper {
       version: userDbVersion,
       onCreate: _onCreateUserDb,
       onUpgrade: _onUpgradeUserDb,
-      onOpen: _ensureWordProgressV3Schema,
+      onOpen: _ensureUserDbLatestSchema,
     );
   }
 
@@ -298,7 +299,8 @@ class DatabaseHelper {
         next_review_at INTEGER,
         learned_date TEXT,
         last_reviewed_at INTEGER,
-        lapse_count INTEGER NOT NULL DEFAULT 0
+        lapse_count INTEGER NOT NULL DEFAULT 0,
+        wrong_count INTEGER NOT NULL DEFAULT 0
       )
     ''');
 
@@ -318,6 +320,10 @@ class DatabaseHelper {
       'CREATE INDEX idx_word_progress_learned_date '
       'ON word_progress(learned_date)',
     );
+    await db.execute(
+      'CREATE INDEX idx_word_progress_wrong_count '
+      'ON word_progress(wrong_count DESC, updated_at DESC)',
+    );
 
     await db.execute('''
       CREATE TABLE daily_logs (
@@ -328,6 +334,8 @@ class DatabaseHelper {
         review_count INTEGER NOT NULL DEFAULT 0
       )
     ''');
+
+    await _createDailyStudyLogsTable(db);
 
     await db.execute('''
       CREATE TABLE custom_words (
@@ -363,6 +371,66 @@ class DatabaseHelper {
     }
     if (oldVersion < 3) {
       await _ensureWordProgressV3Schema(db);
+    }
+    if (oldVersion < 4) {
+      await _ensureUserDbV4Schema(db);
+    }
+  }
+
+  Future<void> _ensureUserDbLatestSchema(Database db) async {
+    await _ensureWordProgressV3Schema(db);
+    await _ensureUserDbV4Schema(db);
+  }
+
+  Future<void> _createDailyStudyLogsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS daily_study_logs (
+        date TEXT PRIMARY KEY,
+        learn_count INTEGER NOT NULL DEFAULT 0,
+        review_count INTEGER NOT NULL DEFAULT 0,
+        duration_seconds INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+  }
+
+  /// Non-destructively ensures v0.6.0 schema additions (`daily_study_logs`
+  /// table and `word_progress.wrong_count` column) exist without wiping data.
+  Future<void> _ensureUserDbV4Schema(Database db) async {
+    final tableInfo = await db.rawQuery('PRAGMA table_info(word_progress)');
+    if (tableInfo.isNotEmpty) {
+      final existingCols = <String>{
+        for (final row in tableInfo)
+          if (row['name'] is String) (row['name'] as String).toLowerCase(),
+      };
+      if (!existingCols.contains('wrong_count')) {
+        await db.execute(
+          'ALTER TABLE word_progress ADD COLUMN wrong_count INTEGER NOT NULL DEFAULT 0',
+        );
+        await db.execute(
+          'UPDATE word_progress SET wrong_count = lapse_count '
+          'WHERE wrong_count = 0 AND lapse_count > 0',
+        );
+      }
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_word_progress_wrong_count '
+        'ON word_progress(wrong_count DESC, updated_at DESC)',
+      );
+    }
+
+    final existingStudyTable = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'daily_study_logs'",
+    );
+    final existedBefore = existingStudyTable.isNotEmpty;
+    await _createDailyStudyLogsTable(db);
+
+    if (!existedBefore) {
+      await db.execute('''
+        INSERT OR IGNORE INTO daily_study_logs (
+          date, learn_count, review_count, duration_seconds
+        )
+        SELECT date_str, new_count, review_count, 0
+        FROM daily_logs
+      ''');
     }
   }
 
@@ -1137,7 +1205,295 @@ class DatabaseHelper {
       updated.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+
+    if (addNew != 0 || addReview != 0) {
+      await _upsertDailyStudyLogInTxn(
+        txn,
+        dateStr,
+        addLearn: addNew,
+        addReview: addReview,
+      );
+    }
     return updated;
+  }
+
+  Future<DailyStudyLog> _upsertDailyStudyLogInTxn(
+    Transaction txn,
+    String dateStr, {
+    int addLearn = 0,
+    int addReview = 0,
+    int addDurationSeconds = 0,
+  }) async {
+    final rows = await txn.query(
+      'daily_study_logs',
+      where: 'date = ?',
+      whereArgs: [dateStr],
+      limit: 1,
+    );
+    final existing = rows.isEmpty
+        ? DailyStudyLog(date: dateStr)
+        : DailyStudyLog.fromMap(rows.first);
+    final updated = DailyStudyLog(
+      date: dateStr,
+      learnCount: math.max(0, existing.learnCount + addLearn),
+      reviewCount: math.max(0, existing.reviewCount + addReview),
+      durationSeconds: math.max(0, existing.durationSeconds + addDurationSeconds),
+    );
+    await txn.insert(
+      'daily_study_logs',
+      updated.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return updated;
+  }
+
+  /// Accumulates foreground study [seconds] into today's `daily_study_logs` row.
+  Future<DailyStudyLog> addDailyStudyDuration(
+    int seconds, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = now ?? DateTime.now();
+    final dateStr = formatDateStr(effectiveNow);
+    if (seconds <= 0) {
+      final db = await userDatabase;
+      final rows = await db.query(
+        'daily_study_logs',
+        where: 'date = ?',
+        whereArgs: [dateStr],
+        limit: 1,
+      );
+      return rows.isEmpty
+          ? DailyStudyLog(date: dateStr)
+          : DailyStudyLog.fromMap(rows.first);
+    }
+    final db = await userDatabase;
+    return db.transaction(
+      (txn) => _upsertDailyStudyLogInTxn(
+        txn,
+        dateStr,
+        addDurationSeconds: seconds,
+      ),
+    );
+  }
+
+  /// Increments `word_progress.wrong_count` for [wordId] when the user misses
+  /// a word or chooses "不认识 / 模糊 / 看答案 / 记错了" in Learn or Review.
+  Future<void> incrementWordWrongCount(
+    int wordId, {
+    DateTime? now,
+  }) async {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
+    final db = await userDatabase;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'word_progress',
+        where: 'word_id = ?',
+        whereArgs: [wordId],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        final created = WordProgress(
+          wordId: wordId,
+          status: WordLearningStatus.unlearned,
+          wrongCount: 1,
+          updatedAt: effectiveNow,
+        );
+        await txn.insert(
+          'word_progress',
+          created.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      } else {
+        final existing = WordProgress.fromMap(rows.first);
+        final updated = existing.copyWith(
+          wrongCount: existing.wrongCount + 1,
+          updatedAt: effectiveNow,
+        );
+        await txn.insert(
+          'word_progress',
+          updated.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  /// Queries `daily_study_logs` rows within `[startDate, endDate]` (inclusive,
+  /// `yyyy-MM-dd` ascending).
+  Future<List<DailyStudyLog>> getDailyStudyLogsRange(
+    String startDate,
+    String endDate,
+  ) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'daily_study_logs',
+      where: 'date >= ? AND date <= ?',
+      whereArgs: [startDate, endDate],
+      orderBy: 'date ASC',
+    );
+    return rows.map(DailyStudyLog.fromMap).toList(growable: false);
+  }
+
+  /// Computes today & cumulative study overview metrics while honoring
+  /// historical `word_progress` learned rows so cumulative counts never reset.
+  Future<StudyStatsSummary> getStudyStatsSummary({DateTime? now}) async {
+    final effectiveNow = now ?? DateTime.now();
+    final todayStr = formatDateStr(effectiveNow);
+    final db = await userDatabase;
+
+    final results = await Future.wait<Object?>([
+      db.query(
+        'daily_study_logs',
+        where: 'date = ?',
+        whereArgs: [todayStr],
+        limit: 1,
+      ),
+      getDailyLog(todayStr),
+      db.rawQuery(
+        'SELECT COALESCE(SUM(learn_count), 0) AS learn_sum, '
+        'COALESCE(SUM(duration_seconds), 0) AS duration_sum '
+        'FROM daily_study_logs',
+      ),
+      db.rawQuery(
+        'SELECT COUNT(*) AS cnt FROM word_progress WHERE status != ?',
+        [WordLearningStatus.unlearned.dbValue],
+      ),
+      getCheckedInStreak(today: effectiveNow),
+      getTotalCheckedInDays(),
+    ]);
+
+    final todayStudyRows = results[0] as List<Map<String, Object?>>;
+    final todayStudyLog = todayStudyRows.isEmpty
+        ? DailyStudyLog(date: todayStr)
+        : DailyStudyLog.fromMap(todayStudyRows.first);
+    final legacyTodayLog = results[1] as DailyLog?;
+    final sumRow = (results[2] as List<Map<String, Object?>>).first;
+    final historicalLearnedRow =
+        (results[3] as List<Map<String, Object?>>).first;
+    final streak = results[4] as int;
+    final totalCheckedInDays = results[5] as int;
+
+    final learnSum = (sumRow['learn_sum'] as int?) ?? 0;
+    final totalDurationSeconds = (sumRow['duration_sum'] as int?) ?? 0;
+    final historicalLearnedCount = (historicalLearnedRow['cnt'] as int?) ?? 0;
+
+    final todayLearnCount = math.max(
+      todayStudyLog.learnCount,
+      legacyTodayLog?.newCount ?? 0,
+    );
+    final todayReviewCount = math.max(
+      todayStudyLog.reviewCount,
+      legacyTodayLog?.reviewCount ?? 0,
+    );
+
+    return StudyStatsSummary(
+      todayLearnCount: todayLearnCount,
+      todayReviewCount: todayReviewCount,
+      totalLearnedWords: StudyStatsAggregator.computeCumulativeLearnedWords(
+        historicalLearnedWordCount: historicalLearnedCount,
+        dailyStudyLogLearnSum: learnSum,
+      ),
+      todayDurationSeconds: todayStudyLog.durationSeconds,
+      totalDurationSeconds: totalDurationSeconds,
+      checkedInStreak: streak,
+      totalCheckedInDays: totalCheckedInDays,
+    );
+  }
+
+  /// Returns all checked-in date strings (`yyyy-MM-dd`) within
+  /// `[startDateStr, endDateStr]` inclusive.
+  Future<Set<String>> getCheckedInDatesInRange(
+    String startDateStr,
+    String endDateStr,
+  ) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'daily_logs',
+      columns: ['date_str'],
+      where: 'checked_in = 1 AND date_str >= ? AND date_str <= ?',
+      whereArgs: [startDateStr, endDateStr],
+    );
+    return {
+      for (final row in rows)
+        if (row['date_str'] is String) row['date_str'] as String,
+    };
+  }
+
+  /// Counts starred vocabulary entries in `word_progress`.
+  Future<int> getStarredWordCount() async {
+    final db = await userDatabase;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM word_progress WHERE is_starred = 1',
+    );
+    return (rows.first['cnt'] as int?) ?? 0;
+  }
+
+  /// Fetches all starred words ordered by most recently starred first.
+  Future<List<WordEntry>> getStarredWordEntries() async {
+    final ids = await getStarredWordIds();
+    if (ids.isEmpty) return const [];
+    return getWordsByIds(ids);
+  }
+
+  /// Counts stubborn words (`wrong_count >= minWrongCount`).
+  Future<int> getStubbornWordCount({int minWrongCount = 1}) async {
+    final db = await userDatabase;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM word_progress WHERE wrong_count >= ?',
+      [minWrongCount],
+    );
+    return (rows.first['cnt'] as int?) ?? 0;
+  }
+
+  /// Fetches stubborn words ordered by `wrong_count DESC, updated_at DESC`.
+  Future<List<({WordEntry word, int wrongCount, bool isStarred})>>
+      getStubbornWordEntries({int minWrongCount = 1}) async {
+    final db = await userDatabase;
+    final rows = await db.query(
+      'word_progress',
+      columns: ['word_id', 'wrong_count', 'is_starred'],
+      where: 'wrong_count >= ?',
+      whereArgs: [minWrongCount],
+      orderBy: 'wrong_count DESC, updated_at DESC',
+    );
+    if (rows.isEmpty) return const [];
+
+    final wordIds = <int>[
+      for (final row in rows)
+        if (row['word_id'] is int) row['word_id'] as int,
+    ];
+    final words = await getWordsByIds(wordIds);
+    final byId = <int, WordEntry>{for (final w in words) w.id: w};
+
+    return [
+      for (final row in rows)
+        if (row['word_id'] is int && byId.containsKey(row['word_id'] as int))
+          (
+            word: byId[row['word_id'] as int]!,
+            wrongCount: (row['wrong_count'] as int?) ?? 0,
+            isStarred: ((row['is_starred'] as int?) ?? 0) != 0,
+          ),
+    ];
+  }
+
+  /// Fetches random words with non-empty translations for distractor backfilling
+  /// in focused drills when a word's precomputed distractors are sparse.
+  Future<List<WordEntry>> getRandomFallbackWords({
+    int limit = 30,
+  }) async {
+    if (limit <= 0) return const [];
+    final db = await vocabDatabase;
+    final rows = await db.rawQuery(
+      '''
+      SELECT *
+      FROM words
+      WHERE translation != '' OR definition != ''
+      ORDER BY RANDOM()
+      LIMIT ?
+      ''',
+      [limit],
+    );
+    return rows.map(WordEntry.fromMap).toList(growable: false);
   }
 
   Future<List<int>> getStarredWordIds({int? limit, int offset = 0}) async {
@@ -1713,6 +2069,7 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       await txn.delete('word_progress');
       await txn.delete('daily_logs');
+      await txn.delete('daily_study_logs');
       await txn.delete('custom_words');
       await txn.delete('user_plans');
     });
@@ -1730,6 +2087,7 @@ class DatabaseHelper {
     final results = await Future.wait<Object?>([
       db.query('word_progress', orderBy: 'word_id ASC'),
       db.query('daily_logs', orderBy: 'date_str ASC'),
+      db.query('daily_study_logs', orderBy: 'date ASC'),
       db.query('custom_words', orderBy: 'id ASC'),
       db.query('user_plans', orderBy: 'id ASC'),
       getUserPreferences(),
@@ -1742,14 +2100,17 @@ class DatabaseHelper {
     final dailyLogRows = (results[1] as List<Map<String, Object?>>)
         .map((row) => Map<String, Object?>.from(row))
         .toList(growable: false);
-    final customWordRows = (results[2] as List<Map<String, Object?>>)
+    final dailyStudyLogRows = (results[2] as List<Map<String, Object?>>)
         .map((row) => Map<String, Object?>.from(row))
         .toList(growable: false);
-    final userPlanRows = (results[3] as List<Map<String, Object?>>)
+    final customWordRows = (results[3] as List<Map<String, Object?>>)
         .map((row) => Map<String, Object?>.from(row))
         .toList(growable: false);
-    final prefs = results[4] as UserPreferences;
-    final selectedBookId = results[5] as String;
+    final userPlanRows = (results[4] as List<Map<String, Object?>>)
+        .map((row) => Map<String, Object?>.from(row))
+        .toList(growable: false);
+    final prefs = results[5] as UserPreferences;
+    final selectedBookId = results[6] as String;
 
     final backup = UserDataBackup(
       schemaVersion: UserDataBackup.currentSchemaVersion,
@@ -1767,6 +2128,7 @@ class DatabaseHelper {
       ),
       wordProgressRows: wordProgressRows,
       dailyLogRows: dailyLogRows,
+      dailyStudyLogRows: dailyStudyLogRows,
       customWordRows: customWordRows,
       userPlanRows: userPlanRows,
     );
@@ -1785,6 +2147,7 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       await txn.delete('word_progress');
       await txn.delete('daily_logs');
+      await txn.delete('daily_study_logs');
       await txn.delete('custom_words');
       await txn.delete('user_plans');
 
@@ -1799,6 +2162,13 @@ class DatabaseHelper {
       for (final row in backup.dailyLogRows) {
         batch.insert(
           'daily_logs',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final row in backup.dailyStudyLogRows) {
+        batch.insert(
+          'daily_study_logs',
           row,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );

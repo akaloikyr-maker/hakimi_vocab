@@ -4,6 +4,7 @@ import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import 'database_helper.dart';
 import 'study_engine.dart';
+import 'study_stats_service.dart';
 import 'user_data_backup.dart';
 
 /// Three-tier dynamic rhythm intensity for the home heartbeat waveform,
@@ -165,6 +166,14 @@ class ProfileOverviewData {
     this.hapticEnabled = UserPreferences.defaultHapticEnabled,
     this.themePackId = UserPreferences.defaultThemePackId,
     this.showCatTree = UserPreferences.defaultShowCatTree,
+    this.todayLearnCount = 0,
+    this.todayReviewCount = 0,
+    this.totalLearnedWords,
+    this.todayDurationSeconds = 0,
+    this.totalDurationSeconds = 0,
+    this.starredWordCount,
+    this.stubbornWordCount = 0,
+    this.currentWeekCheckedInDates = const <String>{},
   });
 
   final UserStudyStats userStats;
@@ -179,6 +188,31 @@ class ProfileOverviewData {
   final bool hapticEnabled;
   final String themePackId;
   final bool showCatTree;
+  final int todayLearnCount;
+  final int todayReviewCount;
+  final int? totalLearnedWords;
+  final int todayDurationSeconds;
+  final int totalDurationSeconds;
+  final int? starredWordCount;
+  final int stubbornWordCount;
+  final Set<String> currentWeekCheckedInDates;
+
+  int get todayTotalWords => todayLearnCount + todayReviewCount;
+
+  /// Cumulative learned words with graceful fallback to [userStats] when
+  /// created from legacy test fixtures.
+  int get effectiveTotalLearnedWords =>
+      totalLearnedWords ??
+      (userStats.learningCount + userStats.totalCompletedCount);
+
+  int get effectiveStarredWordCount =>
+      starredWordCount ?? userStats.notebookCount;
+
+  int get todayDurationMinutes =>
+      StudyStatsAggregator.secondsToMinutes(todayDurationSeconds);
+
+  int get totalDurationMinutes =>
+      StudyStatsAggregator.secondsToMinutes(totalDurationSeconds);
 
   /// Remaining unlearned words in the active wordbook.
   int get remainingUnlearnedInCurrentBook {
@@ -187,6 +221,83 @@ class ProfileOverviewData {
     }
     return currentBook?.wordCount ?? 0;
   }
+
+  /// Learned words in the active wordbook (`learning + mastered + slashed`).
+  int get learnedInCurrentBook {
+    if (currentBookProgress != null) {
+      return currentBookProgress!.learnedCount;
+    }
+    return 0;
+  }
+
+  /// Total words in the active wordbook.
+  int get totalWordsInCurrentBook {
+    if (currentBookProgress != null) {
+      return currentBookProgress!.totalWords;
+    }
+    return currentBook?.wordCount ?? 0;
+  }
+
+  /// Estimated remaining days to finish the active wordbook.
+  int get estimatedRemainingDays {
+    final remaining = remainingUnlearnedInCurrentBook;
+    if (remaining <= 0) return 0;
+    final safeDaily = dailyNewGoal <= 0 ? 1 : dailyNewGoal;
+    return (remaining / safeDaily).ceil();
+  }
+}
+
+/// Vocabulary entry paired with its accumulated mistake count for the
+/// stubborn-words list & focused drill module.
+class StubbornWordItem {
+  const StubbornWordItem({
+    required this.word,
+    required this.wrongCount,
+    this.isStarred = false,
+  });
+
+  final WordEntry word;
+  final int wrongCount;
+  final bool isStarred;
+}
+
+/// Optional analytics, duration-tracking, check-in calendar, and focused-drill
+/// repository capability implemented by [SqliteVocabRepository].
+///
+/// Kept as a separate interface from [VocabRepository] so existing test fakes
+/// implementing [VocabRepository] stay 100% source-compatible.
+abstract class StudyAnalyticsRepository {
+  Future<void> addStudyDurationSeconds(int seconds, {DateTime? now});
+
+  Future<void> recordWordWrongAttempt(int wordId, {DateTime? now});
+
+  Future<List<DailyStudyLog>> getDailyStudyLogsRange(
+    String startDate,
+    String endDate,
+  );
+
+  Future<StudyStatsSummary> getStudyStatsSummary({DateTime? now});
+
+  Future<Set<String>> getCheckedInDatesInRange(
+    String startDate,
+    String endDate,
+  );
+
+  Future<List<WordEntry>> getStarredWordEntries();
+
+  Future<List<StubbornWordItem>> getStubbornWordEntries({
+    int minWrongCount = 1,
+  });
+
+  Future<int> getStubbornWordCount({int minWrongCount = 1});
+
+  Future<List<WordEntry>> getRandomFallbackWords({int limit = 30});
+}
+
+/// Safe accessor for v0.6.0 analytics capabilities on any [VocabRepository].
+extension VocabRepositoryAnalyticsExtension on VocabRepository {
+  StudyAnalyticsRepository? get analytics =>
+      this is StudyAnalyticsRepository ? this as StudyAnalyticsRepository : null;
 }
 
 /// Abstract repository decoupling UI screens from concrete SQLite storage,
@@ -301,7 +412,8 @@ abstract class VocabRepository {
 }
 
 /// Production repository backed by [DatabaseHelper] (`vocab.db` + `user_data.db`).
-class SqliteVocabRepository implements VocabRepository {
+class SqliteVocabRepository
+    implements VocabRepository, StudyAnalyticsRepository {
   SqliteVocabRepository({DatabaseHelper? db})
       : _db = db ?? DatabaseHelper.instance;
 
@@ -543,15 +655,25 @@ class SqliteVocabRepository implements VocabRepository {
   @override
   Future<ProfileOverviewData> loadProfileOverview() async {
     final activeBook = await _resolveActiveBook();
+    final now = DateTime.now();
+    final weekDays = StudyStatsAggregator.buildCurrentWeekDays(today: now);
+    final weekStartStr = StudyStatsAggregator.formatDate(weekDays.first);
+    final weekEndStr = StudyStatsAggregator.formatDate(weekDays.last);
+
     final results = await Future.wait<Object?>([
-      _db.getUserStudyStats(),
+      _db.getUserStudyStats(today: now),
       _db.getMetadata(),
       _db.getBookProgressStats(activeBook.id),
       _db.getUserPreferences(),
       _db.getCompletedPlanCount(),
+      _db.getStudyStatsSummary(now: now),
+      _db.getStarredWordCount(),
+      _db.getStubbornWordCount(),
+      _db.getCheckedInDatesInRange(weekStartStr, weekEndStr),
     ]);
 
     final prefs = results[3] as UserPreferences;
+    final statsSummary = results[5] as StudyStatsSummary;
     return ProfileOverviewData(
       userStats: results[0] as UserStudyStats,
       metadata: results[1] as VocabMetadata,
@@ -565,6 +687,14 @@ class SqliteVocabRepository implements VocabRepository {
       hapticEnabled: prefs.hapticEnabled,
       themePackId: prefs.themePackId,
       showCatTree: prefs.showCatTree,
+      todayLearnCount: statsSummary.todayLearnCount,
+      todayReviewCount: statsSummary.todayReviewCount,
+      totalLearnedWords: statsSummary.totalLearnedWords,
+      todayDurationSeconds: statsSummary.todayDurationSeconds,
+      totalDurationSeconds: statsSummary.totalDurationSeconds,
+      starredWordCount: results[6] as int,
+      stubbornWordCount: results[7] as int,
+      currentWeekCheckedInDates: results[8] as Set<String>,
     );
   }
 
@@ -639,5 +769,67 @@ class SqliteVocabRepository implements VocabRepository {
     DateTime? now,
   }) {
     return _db.submitWordReview(wordId, rating, now: now);
+  }
+
+  @override
+  Future<void> addStudyDurationSeconds(int seconds, {DateTime? now}) async {
+    if (seconds <= 0) return;
+    await _db.addDailyStudyDuration(seconds, now: now);
+  }
+
+  @override
+  Future<void> recordWordWrongAttempt(int wordId, {DateTime? now}) {
+    return _db.incrementWordWrongCount(wordId, now: now);
+  }
+
+  @override
+  Future<List<DailyStudyLog>> getDailyStudyLogsRange(
+    String startDate,
+    String endDate,
+  ) {
+    return _db.getDailyStudyLogsRange(startDate, endDate);
+  }
+
+  @override
+  Future<StudyStatsSummary> getStudyStatsSummary({DateTime? now}) {
+    return _db.getStudyStatsSummary(now: now);
+  }
+
+  @override
+  Future<Set<String>> getCheckedInDatesInRange(
+    String startDate,
+    String endDate,
+  ) {
+    return _db.getCheckedInDatesInRange(startDate, endDate);
+  }
+
+  @override
+  Future<List<WordEntry>> getStarredWordEntries() {
+    return _db.getStarredWordEntries();
+  }
+
+  @override
+  Future<List<StubbornWordItem>> getStubbornWordEntries({
+    int minWrongCount = 1,
+  }) async {
+    final rows = await _db.getStubbornWordEntries(minWrongCount: minWrongCount);
+    return [
+      for (final row in rows)
+        StubbornWordItem(
+          word: row.word,
+          wrongCount: row.wrongCount,
+          isStarred: row.isStarred,
+        ),
+    ];
+  }
+
+  @override
+  Future<int> getStubbornWordCount({int minWrongCount = 1}) {
+    return _db.getStubbornWordCount(minWrongCount: minWrongCount);
+  }
+
+  @override
+  Future<List<WordEntry>> getRandomFallbackWords({int limit = 30}) {
+    return _db.getRandomFallbackWords(limit: limit);
   }
 }

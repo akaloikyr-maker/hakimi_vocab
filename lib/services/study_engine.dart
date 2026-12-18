@@ -166,6 +166,7 @@ class SpacedRepetitionScheduler {
       nextReviewAt: nextReview,
       reps: (existing?.reps ?? 0) + 1,
       lapseCount: existing?.lapseCount ?? 0,
+      wrongCount: existing?.wrongCount ?? 0,
       stage: minStage,
       learnedDate: preservedLearnedDate,
       lastReviewedAt: existing?.lastReviewedAt,
@@ -200,6 +201,7 @@ class SpacedRepetitionScheduler {
       nextReviewAt: nextReview,
       reps: (existing?.reps ?? 0) + 1,
       lapseCount: existing?.lapseCount ?? 0,
+      wrongCount: existing?.wrongCount ?? 0,
       stage: masteredStageThreshold,
       learnedDate: preservedLearnedDate,
       lastReviewedAt: currentNow.toUtc(),
@@ -225,6 +227,7 @@ class SpacedRepetitionScheduler {
     late final WordLearningStatus nextStatus;
     late final int intervalDays;
     late final int nextLapseCount;
+    late final int nextWrongCount;
     late final bool needsSpelling;
 
     switch (rating) {
@@ -237,18 +240,21 @@ class SpacedRepetitionScheduler {
             : WordLearningStatus.learning;
         intervalDays = intervalDaysForStage(nextStage);
         nextLapseCount = current.lapseCount;
+        nextWrongCount = current.wrongCount;
         needsSpelling = false;
       case ReviewRating.vague:
         nextStage = math.max(minStage, effectiveStage - 2);
         nextStatus = WordLearningStatus.learning;
         intervalDays = 1;
         nextLapseCount = current.lapseCount;
+        nextWrongCount = current.wrongCount + 1;
         needsSpelling = true;
       case ReviewRating.forgot:
         nextStage = minStage;
         nextStatus = WordLearningStatus.learning;
         intervalDays = 1;
         nextLapseCount = current.lapseCount + 1;
+        nextWrongCount = current.wrongCount + 1;
         needsSpelling = true;
     }
 
@@ -258,6 +264,7 @@ class SpacedRepetitionScheduler {
       nextReviewAt: nextReview,
       reps: current.reps + 1,
       lapseCount: nextLapseCount,
+      wrongCount: nextWrongCount,
       stage: nextStage,
       lastReviewedAt: currentNow.toUtc(),
       status: nextStatus,
