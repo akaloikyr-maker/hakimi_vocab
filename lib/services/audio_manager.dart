@@ -9,7 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../theme/app_theme_pack.dart';
+import '../theme/voice_pack.dart';
 import 'tts_service.dart';
+import 'voice_pack_manager.dart';
 
 /// Describes how a [AudioManager.playWordAudio] request was fulfilled.
 enum WordAudioPlaybackSource {
@@ -50,19 +52,23 @@ class AudioManager {
     http.Client? httpClient,
     CacheDirectoryProvider? cacheDirectoryProvider,
     LocalAudioFilePlayer? playFileOverride,
+    LocalAudioFilePlayer? playVoiceFileOverride,
     TtsSpeakHandler? ttsSpeakOverride,
     TtsStopHandler? ttsStopOverride,
     AssetBundle? assetBundle,
     AssetEffectPlayer? playAssetOverride,
+    VoicePackManager? voicePackManager,
     Duration requestTimeout = defaultRequestTimeout,
   })  : _injectedHttpClient = httpClient,
         _cacheDirectoryProvider =
             cacheDirectoryProvider ?? getTemporaryDirectory,
         _filePlayerOverride = playFileOverride,
+        _voiceFilePlayerOverride = playVoiceFileOverride,
         _ttsSpeakHandler = ttsSpeakOverride ?? TtsService.instance.speak,
         _ttsStopHandler = ttsStopOverride ?? TtsService.instance.stop,
         _assetBundle = assetBundle ?? rootBundle,
         _assetPlayerOverride = playAssetOverride,
+        _voicePackManager = voicePackManager ?? VoicePackManager.instance,
         _fetchTimeout = requestTimeout;
 
   static final AudioManager instance = AudioManager();
@@ -75,22 +81,26 @@ class AudioManager {
   final http.Client? _injectedHttpClient;
   final CacheDirectoryProvider _cacheDirectoryProvider;
   final LocalAudioFilePlayer? _filePlayerOverride;
+  final LocalAudioFilePlayer? _voiceFilePlayerOverride;
   final TtsSpeakHandler _ttsSpeakHandler;
   final TtsStopHandler _ttsStopHandler;
   final AssetBundle _assetBundle;
   final AssetEffectPlayer? _assetPlayerOverride;
+  final VoicePackManager _voicePackManager;
   final Duration _fetchTimeout;
 
-  // Word pronunciation playback state (isolated from short SFX).
+  // Word pronunciation playback state (isolated from short SFX & voice lines).
   int _wordPlaybackToken = 0;
   http.Client? _activeWordHttpClient;
   VideoPlayerController? _wordController;
   VoidCallback? _wordControllerListener;
   Timer? _wordSafetyTimer;
 
-  // Short sound-effect state (completely independent from word audio).
+  // Short sound-effect & character voice line state (independent from word audio).
   final Map<String, bool> _assetAvailabilityCache = <String, bool>{};
   final List<_ActiveEffectHandle> _activeEffects = <_ActiveEffectHandle>[];
+  int _voiceLineToken = 0;
+  _ActiveEffectHandle? _activeVoiceLineHandle;
 
   /// Maps a TTS language tag (e.g. `'en-US'`, `'en-GB'`) to `isUs`.
   static bool isUsFromLanguage(String language) {
@@ -278,6 +288,71 @@ class AudioManager {
     return playAssetEffect(pack.homeTapAudioPath);
   }
 
+  /// Plays a character voice line bound 1:1 to [voiceId] (e.g. `'home_01'`,
+  /// `'hiss_01'`, `'cheer_01'`).
+  ///
+  /// 1. Looks up `<voiceId>.mp3` / `.wav` / `.m4a` in the active [VoicePackManager]
+  ///    pack directory and plays it with an isolated auto-disposing
+  ///    [VideoPlayerController.file].
+  /// 2. On miss (or silent default pack), if [voiceId] starts with `hiss_` or
+  ///    `home_` and [fallbackPack] is provided, silently falls back to the
+  ///    theme pack's short asset SFX.
+  /// 3. Never throws when audio is absent; silently returns `false`.
+  Future<bool> playVoiceLine(
+    String voiceId, {
+    AppThemePack? fallbackPack,
+  }) async {
+    final normalizedId = voiceId.trim().toLowerCase();
+    if (normalizedId.isEmpty) return false;
+
+    final localFile = await _voicePackManager.resolveVoiceFile(normalizedId);
+    if (localFile != null) {
+      final played = await _playVoiceLineFile(localFile);
+      if (played) return true;
+    }
+
+    if (fallbackPack != null) {
+      if (normalizedId.startsWith('hiss_')) {
+        return playHissEffect(fallbackPack);
+      }
+      if (normalizedId.startsWith('home_')) {
+        return playHomeTapEffect(fallbackPack);
+      }
+    }
+    return false;
+  }
+
+  /// Previews the specified [packId] by playing its first available audio clip
+  /// (or the active theme's short home-tap SFX for [VoicePacks.defaultSilentId]).
+  Future<bool> previewVoicePack(
+    String packId, {
+    AppThemePack? fallbackPack,
+  }) async {
+    final normalized = packId.trim();
+    if (normalized.isEmpty || normalized == VoicePacks.defaultSilentId) {
+      if (fallbackPack != null) {
+        return playHomeTapEffect(fallbackPack);
+      }
+      return false;
+    }
+
+    final firstAudio = await _voicePackManager.findFirstAvailableAudioFile(
+      normalized,
+    );
+    if (firstAudio == null) return false;
+    return _playVoiceLineFile(firstAudio);
+  }
+
+  /// Stops any currently playing character voice line without affecting word audio.
+  Future<void> stopVoiceLine() async {
+    _voiceLineToken++;
+    final active = _activeVoiceLineHandle;
+    _activeVoiceLineHandle = null;
+    if (active != null) {
+      await active.releaseImmediate();
+    }
+  }
+
   /// Stops any active word pronunciation request/player without affecting SFX.
   Future<void> stopWordAudio() async {
     _wordPlaybackToken++;
@@ -289,6 +364,7 @@ class AudioManager {
   /// Releases all active audio controllers and cancels pending requests.
   Future<void> dispose() async {
     await stopWordAudio();
+    await stopVoiceLine();
     final effects = List<_ActiveEffectHandle>.of(_activeEffects);
     _activeEffects.clear();
     for (final handle in effects) {
@@ -489,6 +565,77 @@ class AudioManager {
     }
   }
 
+  Future<bool> _playVoiceLineFile(File file) async {
+    final token = ++_voiceLineToken;
+    final previous = _activeVoiceLineHandle;
+    _activeVoiceLineHandle = null;
+    if (previous != null) {
+      await previous.releaseImmediate();
+    }
+    if (token != _voiceLineToken) return false;
+
+    final override = _voiceFilePlayerOverride;
+    if (override != null) {
+      try {
+        return await override(file);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    VideoPlayerController? controller;
+    _ActiveEffectHandle? handle;
+    try {
+      controller = VideoPlayerController.file(
+        file,
+        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+      );
+      await controller.initialize();
+      if (token != _voiceLineToken) {
+        await _disposeControllerSafely(controller);
+        return false;
+      }
+
+      await controller.setLooping(false);
+      await controller.setVolume(1.0);
+      if (token != _voiceLineToken) {
+        await _disposeControllerSafely(controller);
+        return false;
+      }
+
+      final activeController = controller;
+      handle = _ActiveEffectHandle(
+        controller: activeController,
+        onRemoved: (item) {
+          if (identical(_activeVoiceLineHandle, item)) {
+            _activeVoiceLineHandle = null;
+          }
+        },
+      );
+      _activeVoiceLineHandle = handle;
+      handle.attachCompletionLifecycle(
+        defaultFallbackDuration: const Duration(seconds: 12),
+      );
+
+      await activeController.play();
+      if (token != _voiceLineToken) {
+        if (identical(_activeVoiceLineHandle, handle)) {
+          _activeVoiceLineHandle = null;
+        }
+        await handle.releaseImmediate();
+        return false;
+      }
+      return true;
+    } catch (_) {
+      if (handle != null) {
+        await handle.releaseImmediate();
+      } else if (controller != null) {
+        await _disposeControllerSafely(controller);
+      }
+      return false;
+    }
+  }
+
   Future<bool> _playAssetWithVideoPlayer(String assetPath) async {
     while (_activeEffects.length >= _maxConcurrentEffects) {
       final oldest = _activeEffects.removeAt(0);
@@ -597,7 +744,9 @@ class _ActiveEffectHandle {
   Timer? _safetyTimer;
   bool _released = false;
 
-  void attachCompletionLifecycle() {
+  void attachCompletionLifecycle({
+    Duration defaultFallbackDuration = const Duration(seconds: 5),
+  }) {
     void onTick() {
       if (_released) return;
       final value = controller.value;
@@ -615,7 +764,7 @@ class _ActiveEffectHandle {
 
     final duration = controller.value.duration;
     final maxLifetime =
-        (duration > Duration.zero ? duration : const Duration(seconds: 5)) +
+        (duration > Duration.zero ? duration : defaultFallbackDuration) +
             const Duration(seconds: 2);
     _safetyTimer = Timer(maxLifetime, _scheduleRelease);
   }

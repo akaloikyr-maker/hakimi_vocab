@@ -50,6 +50,7 @@ class DatabaseHelper {
   static const String _prefHapticEnabled = 'hakimi_haptic_enabled';
   static const String _prefThemePackId = 'hakimi_theme_pack_id';
   static const String _prefShowCatTree = 'hakimi_show_cat_tree';
+  static const String _prefVoicePackId = 'hakimi_voice_pack_id';
 
   /// Keys preserved when clearing user study data so app preferences & vocab
   /// asset sync metadata remain intact.
@@ -66,6 +67,7 @@ class DatabaseHelper {
     _prefHapticEnabled,
     _prefThemePackId,
     _prefShowCatTree,
+    _prefVoicePackId,
   };
 
   /// Default active wordbook ID bound on first launch.

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_theme_pack.dart';
 
 export 'app_theme_pack.dart';
+export 'voice_pack.dart';
 
 /// Restrained dark starry-sky color tokens for HakimiVocab.
 abstract final class HakimiColors {

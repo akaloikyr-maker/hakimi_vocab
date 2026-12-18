@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/main_shell.dart';
 import 'services/vocab_repository.dart';
+import 'services/voice_pack_manager.dart';
 import 'theme/app_theme.dart';
 
 void main() {
@@ -47,6 +50,7 @@ class _HakimiVocabAppState extends State<HakimiVocabApp> {
     _themeController = widget.themeController ?? AppThemeController();
     _themeController.addListener(_syncSystemUiStyle);
     _syncPersistedThemePack();
+    unawaited(VoicePackManager.instance.initialize());
   }
 
   @override

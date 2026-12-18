@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../services/audio_manager.dart';
 import '../theme/app_theme.dart';
 import 'hakimi_mascot.dart';
 
@@ -12,7 +15,7 @@ enum StudySummaryKind {
 /// Positive-feedback Hakimi completion summary shown ONLY when a learn or
 /// review session finishes. Reuses the real bundled `hakimi_box_cheer.png`
 /// artwork via [HakimiAvatarSlot].
-class SessionSummaryView extends StatelessWidget {
+class SessionSummaryView extends StatefulWidget {
   const SessionSummaryView({
     super.key,
     required this.kind,
@@ -27,6 +30,7 @@ class SessionSummaryView extends StatelessWidget {
     this.onGoToReview,
     this.onLearnMore,
     this.extraBatchSize = 10,
+    this.onPlayVoiceLine,
   });
 
   final StudySummaryKind kind;
@@ -42,14 +46,64 @@ class SessionSummaryView extends StatelessWidget {
   final VoidCallback? onLearnMore;
   final int extraBatchSize;
 
+  /// Optional override for playing the paired cheer [VoiceLine] clip.
+  final Future<void> Function(VoiceLine line, AppThemePack pack)?
+      onPlayVoiceLine;
+
+  @override
+  State<SessionSummaryView> createState() => _SessionSummaryViewState();
+}
+
+class _SessionSummaryViewState extends State<SessionSummaryView> {
+  bool _hasPlayedInitialVoice = false;
+
+  VoiceLine _resolveVoiceLine(AppThemePack theme) {
+    return widget.kind == StudySummaryKind.learn
+        ? theme.learnSummaryVoiceLine
+        : theme.reviewSummaryVoiceLine;
+  }
+
+  void _triggerCheerVoice(VoiceLine line, AppThemePack theme) {
+    final override = widget.onPlayVoiceLine;
+    if (override != null) {
+      unawaited(override(line, theme));
+      return;
+    }
+    unawaited(
+      AudioManager.instance.playVoiceLine(
+        line.id,
+        fallbackPack: theme,
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hasPlayedInitialVoice) {
+      _hasPlayedInitialVoice = true;
+      final theme = AppThemeScope.of(context);
+      _triggerCheerVoice(_resolveVoiceLine(theme), theme);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SessionSummaryView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.kind != widget.kind) {
+      final theme = AppThemeScope.of(context);
+      _triggerCheerVoice(_resolveVoiceLine(theme), theme);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = AppThemeScope.of(context);
-    final isLearn = kind == StudySummaryKind.learn;
+    final isLearn = widget.kind == StudySummaryKind.learn;
     final headline = isLearn
         ? theme.learnSummaryHeadline
         : theme.reviewSummaryHeadline;
-    final quote = isLearn ? theme.learnSummaryQuote : theme.reviewSummaryQuote;
+    final voiceLine = _resolveVoiceLine(theme);
 
     return Center(
       child: SingleChildScrollView(
@@ -61,12 +115,16 @@ class SessionSummaryView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Center(
-                child: HakimiAvatarSlot(
-                  key: Key('summary_hakimi_sprite'),
-                  variant: HakimiSpriteVariant.boxCheer,
-                  width: 136,
-                  height: 152,
+              Center(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _triggerCheerVoice(voiceLine, theme),
+                  child: const HakimiAvatarSlot(
+                    key: Key('summary_hakimi_sprite'),
+                    variant: HakimiSpriteVariant.boxCheer,
+                    width: 136,
+                    height: 152,
+                  ),
                 ),
               ),
               const SizedBox(height: 14),
@@ -82,7 +140,7 @@ class SessionSummaryView extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                quote,
+                voiceLine.text,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: theme.textSecondary,
@@ -111,7 +169,7 @@ class SessionSummaryView extends StatelessWidget {
                       child: _SummaryStatColumn(
                         key: const Key('summary_stat_completed'),
                         label: isLearn ? '本轮学完' : '本轮复习',
-                        value: '$completedCount',
+                        value: '${widget.completedCount}',
                         unit: '词',
                         accent: theme.accentSoft,
                       ),
@@ -121,7 +179,7 @@ class SessionSummaryView extends StatelessWidget {
                       child: _SummaryStatColumn(
                         key: const Key('summary_stat_slashed'),
                         label: '一键斩词',
-                        value: '$slashedCount',
+                        value: '${widget.slashedCount}',
                         unit: '词',
                         accent: theme.accentSecondary,
                       ),
@@ -131,7 +189,7 @@ class SessionSummaryView extends StatelessWidget {
                       child: _SummaryStatColumn(
                         key: const Key('summary_stat_streak'),
                         label: '连续打卡',
-                        value: '$streakDays',
+                        value: '${widget.streakDays}',
                         unit: '天',
                         accent: theme.accentTertiary,
                       ),
@@ -139,10 +197,10 @@ class SessionSummaryView extends StatelessWidget {
                   ],
                 ),
               ),
-              if (deferredReviewCount > 0) ...[
+              if (widget.deferredReviewCount > 0) ...[
                 const SizedBox(height: 14),
                 Text(
-                  '今日上限已达，剩余 $deferredReviewCount 词已顺延至明日',
+                  '今日上限已达，剩余 ${widget.deferredReviewCount} 词已顺延至明日',
                   key: const Key('summary_deferred_notice'),
                   textAlign: TextAlign.center,
                   style: TextStyle(
@@ -152,10 +210,11 @@ class SessionSummaryView extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 28),
-              if (onStartSpelling != null && spellingWordCount > 0) ...[
+              if (widget.onStartSpelling != null &&
+                  widget.spellingWordCount > 0) ...[
                 FilledButton.icon(
                   key: const Key('summary_spelling_btn'),
-                  onPressed: onStartSpelling,
+                  onPressed: widget.onStartSpelling,
                   style: FilledButton.styleFrom(
                     backgroundColor: theme.accentTertiary,
                     foregroundColor: theme.onAccentTertiary,
@@ -166,7 +225,7 @@ class SessionSummaryView extends StatelessWidget {
                   ),
                   icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
                   label: Text(
-                    '拼写巩固本轮单词（$spellingWordCount 词）',
+                    '拼写巩固本轮单词（${widget.spellingWordCount} 词）',
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -175,10 +234,10 @@ class SessionSummaryView extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
               ],
-              if (onGoToReview != null && dueReviewCount > 0) ...[
+              if (widget.onGoToReview != null && widget.dueReviewCount > 0) ...[
                 FilledButton(
                   key: const Key('summary_go_review_btn'),
-                  onPressed: onGoToReview,
+                  onPressed: widget.onGoToReview,
                   style: FilledButton.styleFrom(
                     backgroundColor: theme.accentSecondary,
                     foregroundColor: theme.onAccentSecondary,
@@ -188,7 +247,7 @@ class SessionSummaryView extends StatelessWidget {
                     ),
                   ),
                   child: Text(
-                    '去复习（$dueReviewCount 词）',
+                    '去复习（${widget.dueReviewCount} 词）',
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -197,10 +256,10 @@ class SessionSummaryView extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
               ],
-              if (onLearnMore != null) ...[
+              if (widget.onLearnMore != null) ...[
                 FilledButton(
                   key: const Key('summary_learn_more_btn'),
-                  onPressed: onLearnMore,
+                  onPressed: widget.onLearnMore,
                   style: FilledButton.styleFrom(
                     backgroundColor: theme.accentPrimary,
                     foregroundColor: theme.onAccentPrimary,
@@ -210,7 +269,7 @@ class SessionSummaryView extends StatelessWidget {
                     ),
                   ),
                   child: Text(
-                    '再学一组（+$extraBatchSize 词）',
+                    '再学一组（+${widget.extraBatchSize} 词）',
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -221,7 +280,7 @@ class SessionSummaryView extends StatelessWidget {
               ],
               OutlinedButton(
                 key: const Key('summary_home_btn'),
-                onPressed: onReturnHome,
+                onPressed: widget.onReturnHome,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: theme.textPrimary,
                   side: BorderSide(

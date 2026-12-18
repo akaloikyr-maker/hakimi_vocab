@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,9 +10,11 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/user_data_models.dart';
 import '../services/app_update_service.dart';
+import '../services/audio_manager.dart';
 import '../services/study_session_persistence.dart';
 import '../services/user_data_backup.dart';
 import '../services/vocab_repository.dart';
+import '../services/voice_pack_manager.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
 import '../widgets/app_update_dialog.dart';
@@ -69,6 +72,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.initState();
     _loadOverview();
     _loadAppVersion();
+    unawaited(VoicePackManager.instance.initialize());
   }
 
   Future<void> _loadAppVersion() async {
@@ -442,6 +446,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
       barrierColor: Colors.black.withValues(alpha: 0.68),
       builder: (_) => _ThemePackPickerSheet(
         onSelectPack: _handleSelectThemePack,
+      ),
+    );
+  }
+
+  Future<void> _openVoicePackSheet() async {
+    unawaited(VoicePackManager.instance.initialize());
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _VoicePackPickerSheet(
+        onNotify: _showSnack,
       ),
     );
   }
@@ -1076,6 +1093,62 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 12),
+              // Character voice pack selector opening dark voice pack sheet.
+              ListenableBuilder(
+                listenable: VoicePackManager.instance,
+                builder: (context, _) {
+                  final activeVoicePack = VoicePackManager.instance.activePack;
+                  return StarryGlassCard(
+                    key: const Key('profile_voice_pack_card'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 14,
+                    ),
+                    borderRadius: 20,
+                    onTap: _openVoicePackSheet,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.record_voice_over_outlined,
+                          size: 18,
+                          color: theme.accentSoft.withValues(alpha: 0.88),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          '角色音色',
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            activeVoicePack.name,
+                            key: const Key('profile_current_voice_pack_name'),
+                            textAlign: TextAlign.right,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: theme.accentSoft,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 13,
+                          color: theme.accentSoft.withValues(alpha: 0.72),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 16),
               // Offline database overview card.
@@ -3292,6 +3365,804 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
                   ),
                   child: const Text(
                     '确认恢复',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VoicePackPickerSheet extends StatefulWidget {
+  const _VoicePackPickerSheet({
+    required this.onNotify,
+  });
+
+  final ValueChanged<String> onNotify;
+
+  @override
+  State<_VoicePackPickerSheet> createState() => _VoicePackPickerSheetState();
+}
+
+class _VoicePackPickerSheetState extends State<_VoicePackPickerSheet> {
+  bool _importing = false;
+  String? _previewingPackId;
+  String? _statusMessage;
+
+  void _setFeedback(String message, {bool alsoNotifyParent = false}) {
+    if (!mounted) return;
+    setState(() => _statusMessage = message);
+    if (alsoNotifyParent) {
+      widget.onNotify(message);
+    }
+  }
+
+  Future<void> _handleSelectPack(VoicePackInfo pack) async {
+    AppHaptics.selectionClick();
+    await VoicePackManager.instance.selectPack(pack.id);
+    _setFeedback('已切换至「${pack.name}」');
+  }
+
+  Future<void> _handlePreviewPack(
+    VoicePackInfo pack,
+    AppThemePack activeTheme,
+  ) async {
+    if (_previewingPackId != null) return;
+    AppHaptics.selectionClick();
+    setState(() => _previewingPackId = pack.id);
+    try {
+      final played = await AudioManager.instance.previewVoicePack(
+        pack.id,
+        fallbackPack: activeTheme,
+      );
+      if (!mounted) return;
+      if (played) {
+        _setFeedback('正在试听「${pack.name}」');
+      } else if (pack.isBuiltIn) {
+        _setFeedback('默认静默模式：未内置短音效，保持安静背词');
+      } else {
+        _setFeedback('「${pack.name}」暂无可播放的音频文件');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _previewingPackId = null);
+      }
+    }
+  }
+
+  Future<void> _handleDeletePack(VoicePackInfo pack) async {
+    if (pack.isBuiltIn || _importing) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (_) => _DeleteVoicePackConfirmDialog(packName: pack.name),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final deleted = await VoicePackManager.instance.deletePack(pack.id);
+    if (!mounted) return;
+    if (deleted) {
+      _setFeedback('已删除音色「${pack.name}」', alsoNotifyParent: true);
+    } else {
+      _setFeedback('删除音色失败，请重试');
+    }
+  }
+
+  Future<void> _handleImportHkvPack() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+      _statusMessage = null;
+    });
+    try {
+      PlatformFile? picked;
+      try {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择 .hkvpack 音色包',
+          type: FileType.custom,
+          allowedExtensions: const [VoicePacks.packFileExtension],
+        );
+      } on PlatformException {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择 .hkvpack 音色包',
+          type: FileType.any,
+        );
+      }
+
+      if (picked == null || !mounted) return;
+
+      final bytes = await picked.readAsBytes();
+      final imported =
+          await VoicePackManager.instance.importFromHkvPackBytes(bytes);
+      if (!mounted) return;
+      _setFeedback(
+        '已导入并启用「${imported.name}」（${imported.audioCount} 条语音）',
+        alsoNotifyParent: true,
+      );
+    } on VoicePackImportException catch (e) {
+      _setFeedback('导入失败：${e.message}');
+    } catch (_) {
+      _setFeedback('导入 .hkvpack 失败，请确认文件可读且未损坏');
+    } finally {
+      if (mounted) {
+        setState(() => _importing = false);
+      }
+    }
+  }
+
+  Future<void> _handleImportMultipleAudioFiles() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+      _statusMessage = null;
+    });
+    try {
+      List<PlatformFile> pickedFiles;
+      try {
+        pickedFiles = await FilePicker.pickFiles(
+          dialogTitle: '多选按语音 ID 命名的音频文件',
+          type: FileType.custom,
+          allowedExtensions: VoicePacks.supportedAudioExtensions,
+        );
+      } on PlatformException {
+        try {
+          pickedFiles = await FilePicker.pickFiles(
+            dialogTitle: '多选按语音 ID 命名的音频文件',
+            type: FileType.audio,
+          );
+        } on PlatformException {
+          pickedFiles = await FilePicker.pickFiles(
+            dialogTitle: '多选按语音 ID 命名的音频文件',
+            type: FileType.any,
+          );
+        }
+      }
+
+      if (pickedFiles.isEmpty || !mounted) return;
+
+      final packName = await showDialog<String>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.72),
+        builder: (_) => _VoicePackNameDialog(fileCount: pickedFiles.length),
+      );
+      if (packName == null || packName.trim().isEmpty || !mounted) return;
+
+      final inputs = <VoicePackAudioInput>[];
+      for (final file in pickedFiles) {
+        final bytes = await file.readAsBytes();
+        inputs.add(VoicePackAudioInput(fileName: file.name, bytes: bytes));
+      }
+
+      final imported = await VoicePackManager.instance.importFromAudioFiles(
+        name: packName.trim(),
+        files: inputs,
+      );
+      if (!mounted) return;
+      _setFeedback(
+        '已创建并启用「${imported.name}」（${imported.audioCount} 条语音）',
+        alsoNotifyParent: true,
+      );
+    } on VoicePackImportException catch (e) {
+      _setFeedback('导入失败：${e.message}');
+    } catch (_) {
+      _setFeedback('多选音频导入失败，请确认文件格式为 mp3 / wav / m4a');
+    } finally {
+      if (mounted) {
+        setState(() => _importing = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activeTheme = AppThemeScope.of(context);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.78;
+
+    return Container(
+      key: const Key('voice_pack_picker_sheet'),
+      constraints: BoxConstraints(maxHeight: maxSheetHeight),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            activeTheme.surfaceElevated,
+            activeTheme.bgDeep,
+          ],
+        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(
+            color: activeTheme.borderHighlight.withValues(alpha: 0.72),
+            width: 1,
+          ),
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
+      child: ListenableBuilder(
+        listenable: VoicePackManager.instance,
+        builder: (context, _) {
+          final manager = VoicePackManager.instance;
+          final packs = manager.packs;
+          final activeId = manager.activePackId;
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: activeTheme.textMuted.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
+                  const SizedBox(width: 8),
+                  Text(
+                    '选择角色音色',
+                    style: TextStyle(
+                      color: activeTheme.textPrimary,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    key: const Key('voice_pack_picker_close_btn'),
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: activeTheme.textSecondary,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 34),
+                    ),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '本地导入后即刻生效，主页冒泡、猫爬架哈气与结课鼓励一对一配音',
+                style: TextStyle(
+                  color: activeTheme.textMuted,
+                  fontSize: 12,
+                ),
+              ),
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: activeTheme.accentPrimary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: activeTheme.accentSoft.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(
+                    _statusMessage!,
+                    style: TextStyle(
+                      color: activeTheme.accentSoft,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: packs.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    final pack = packs[index];
+                    return _VoicePackOptionTile(
+                      pack: pack,
+                      selected: pack.id == activeId,
+                      previewing: _previewingPackId == pack.id,
+                      activeTheme: activeTheme,
+                      onSelect: () => _handleSelectPack(pack),
+                      onPreview: () => _handlePreviewPack(pack, activeTheme),
+                      onDelete: pack.isBuiltIn
+                          ? null
+                          : () => _handleDeletePack(pack),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('voice_pack_import_hkvpack_btn'),
+                      onPressed: _importing ? null : _handleImportHkvPack,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: activeTheme.accentPrimary,
+                        foregroundColor: activeTheme.onAccentPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: _importing
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: activeTheme.onAccentPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.inventory_2_outlined, size: 17),
+                      label: const Text(
+                        '导入 .hkvpack 音色包',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('voice_pack_import_files_btn'),
+                      onPressed:
+                          _importing ? null : _handleImportMultipleAudioFiles,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: activeTheme.textPrimary,
+                        side: BorderSide(
+                          color: activeTheme.borderHighlight
+                              .withValues(alpha: 0.72),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.audio_file_outlined, size: 17),
+                      label: const Text(
+                        '多选音频导入',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _VoicePackOptionTile extends StatelessWidget {
+  const _VoicePackOptionTile({
+    required this.pack,
+    required this.selected,
+    required this.previewing,
+    required this.activeTheme,
+    required this.onSelect,
+    required this.onPreview,
+    this.onDelete,
+  });
+
+  final VoicePackInfo pack;
+  final bool selected;
+  final bool previewing;
+  final AppThemePack activeTheme;
+  final VoidCallback onSelect;
+  final VoidCallback onPreview;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(18);
+    return Material(
+      color: Colors.transparent,
+      borderRadius: radius,
+      child: Ink(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              activeTheme.surfaceCard.withValues(alpha: selected ? 0.98 : 0.88),
+              activeTheme.bgDeep.withValues(alpha: 0.94),
+            ],
+          ),
+          border: Border.all(
+            color: selected
+                ? activeTheme.accentPrimary.withValues(alpha: 0.85)
+                : activeTheme.borderSubtle,
+            width: selected ? 1.4 : 1.0,
+          ),
+        ),
+        child: InkWell(
+          key: Key('voice_pack_option_${pack.id}'),
+          onTap: onSelect,
+          borderRadius: radius,
+          splashColor: activeTheme.accentPrimary.withValues(alpha: 0.14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: selected
+                        ? activeTheme.accentPrimary.withValues(alpha: 0.2)
+                        : activeTheme.bgDeep.withValues(alpha: 0.78),
+                    border: Border.all(
+                      color: selected
+                          ? activeTheme.accentSoft.withValues(alpha: 0.55)
+                          : activeTheme.borderSubtle,
+                    ),
+                  ),
+                  child: Icon(
+                    pack.isBuiltIn
+                        ? Icons.volume_off_rounded
+                        : Icons.graphic_eq_rounded,
+                    size: 18,
+                    color: selected
+                        ? activeTheme.accentSoft
+                        : activeTheme.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              pack.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: activeTheme.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: activeTheme.bgDeep.withValues(alpha: 0.78),
+                              borderRadius: BorderRadius.circular(99),
+                              border: Border.all(
+                                color: selected
+                                    ? activeTheme.accentSoft
+                                        .withValues(alpha: 0.45)
+                                    : activeTheme.borderSubtle,
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              pack.isBuiltIn
+                                  ? '内置'
+                                  : '${pack.audioCount} 条语音',
+                              style: TextStyle(
+                                color: selected
+                                    ? activeTheme.accentSoft
+                                    : activeTheme.textMuted,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        pack.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: activeTheme.textMuted,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  key: Key('voice_pack_preview_${pack.id}'),
+                  tooltip: '试听',
+                  onPressed: onPreview,
+                  constraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 34,
+                  ),
+                  padding: EdgeInsets.zero,
+                  icon: previewing
+                      ? SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: activeTheme.accentSoft,
+                          ),
+                        )
+                      : Icon(
+                          Icons.play_circle_outline_rounded,
+                          size: 20,
+                          color: activeTheme.accentSoft,
+                        ),
+                ),
+                if (onDelete != null)
+                  IconButton(
+                    key: Key('voice_pack_delete_${pack.id}'),
+                    tooltip: '删除音色',
+                    onPressed: onDelete,
+                    constraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 19,
+                      color: activeTheme.dangerColor.withValues(alpha: 0.85),
+                    ),
+                  ),
+                if (selected)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2),
+                    child: Icon(
+                      Icons.check_circle_rounded,
+                      size: 19,
+                      color: activeTheme.accentPrimary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VoicePackNameDialog extends StatefulWidget {
+  const _VoicePackNameDialog({required this.fileCount});
+
+  final int fileCount;
+
+  @override
+  State<_VoicePackNameDialog> createState() => _VoicePackNameDialogState();
+}
+
+class _VoicePackNameDialogState extends State<_VoicePackNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: '自定义角色音色');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _controller.text.trim();
+    if (value.isEmpty) return;
+    Navigator.of(context).pop(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
+    return Dialog(
+      key: const Key('voice_pack_name_dialog'),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: theme.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: theme.borderHighlight),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.56),
+              blurRadius: 28,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '命名新音色包',
+              style: TextStyle(
+                color: theme.textPrimary,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '已选择 ${widget.fileCount} 个文件，请输入易于辨识的角色音色名称',
+              style: TextStyle(
+                color: theme.textSecondary,
+                fontSize: 12.5,
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const Key('voice_pack_name_input'),
+              controller: _controller,
+              autofocus: true,
+              maxLength: 24,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: TextStyle(color: theme.textPrimary, fontSize: 14),
+              decoration: InputDecoration(
+                hintText: '例如：傲娇哈基米',
+                hintStyle: TextStyle(color: theme.textMuted),
+                filled: true,
+                fillColor: theme.bgDeep.withValues(alpha: 0.8),
+                counterStyle: TextStyle(color: theme.textMuted, fontSize: 11),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: theme.borderSubtle),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: theme.accentPrimary),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: theme.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('voice_pack_name_confirm_btn'),
+                  onPressed: _submit,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '确认导入',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DeleteVoicePackConfirmDialog extends StatelessWidget {
+  const _DeleteVoicePackConfirmDialog({required this.packName});
+
+  final String packName;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
+    return Dialog(
+      key: const Key('delete_voice_pack_dialog'),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: theme.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: theme.dangerColor.withValues(alpha: 0.42),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '删除本地音色包？',
+              style: TextStyle(
+                color: theme.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '确认删除「$packName」及其本地音频文件吗？若当前正在使用该音色，将自动切回默认静音/主题原声。',
+              style: TextStyle(
+                color: theme.textSecondary,
+                fontSize: 13,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  style: TextButton.styleFrom(
+                    foregroundColor: theme.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('delete_voice_pack_confirm_btn'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFEF4444),
+                    foregroundColor: theme.textPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '删除',
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),

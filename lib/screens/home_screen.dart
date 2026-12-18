@@ -49,6 +49,37 @@ class HomeScreen extends StatefulWidget {
     '哼，既然都点亮星芒了，今天也乖乖把词背完吧！',
   ];
 
+  static const List<VoiceLine> tsundereVoiceLines = [
+    VoiceLine(
+      id: 'home_01',
+      text: '哼，才不是特意在等你呢，今天的词量可别想偷懒！',
+    ),
+    VoiceLine(
+      id: 'home_02',
+      text: '盯——昨天背过的词还记得几个？快点 Review 吧！',
+    ),
+    VoiceLine(
+      id: 'home_03',
+      text: '只是路过顺便提醒你，连签断掉我可不会安慰你哦。',
+    ),
+    VoiceLine(
+      id: 'home_04',
+      text: '把今天的新词消灭掉，我就勉为其难夸你一句很厉害。',
+    ),
+    VoiceLine(
+      id: 'home_05',
+      text: '别一直戳我啦！有这手速，早多记住五个核心词了！',
+    ),
+    VoiceLine(
+      id: 'home_06',
+      text: '星光都亮起来了，不完成 Learn 目标可不许偷偷溜走。',
+    ),
+    VoiceLine(
+      id: 'home_07',
+      text: '哼，既然都点亮星芒了，今天也乖乖把词背完吧！',
+    ),
+  ];
+
   final VocabRepository repository;
   final int refreshTick;
   final ValueChanged<HomeDashboardData> onDashboardLoaded;
@@ -274,19 +305,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _tapSparkController.forward(from: 0.0);
 
     final themePack = AppThemeScope.of(context);
-    unawaited(AudioManager.instance.playHomeTapEffect(themePack));
-
-    final themeQuotes = themePack.homeTapQuotes;
-    final quotes =
-        themeQuotes.isNotEmpty ? themeQuotes : HomeScreen.tsundereQuotes;
-    var nextIndex = _random.nextInt(quotes.length);
-    if (nextIndex == _quoteIndex && quotes.length > 1) {
-      nextIndex = (_quoteIndex + 1) % quotes.length;
+    final themeLines = themePack.homeTapVoiceLines;
+    final voiceLines =
+        themeLines.isNotEmpty ? themeLines : HomeScreen.tsundereVoiceLines;
+    var nextIndex = _random.nextInt(voiceLines.length);
+    if (nextIndex == _quoteIndex && voiceLines.length > 1) {
+      nextIndex = (_quoteIndex + 1) % voiceLines.length;
     }
+    final selectedLine = voiceLines[nextIndex];
+    unawaited(
+      AudioManager.instance.playVoiceLine(
+        selectedLine.id,
+        fallbackPack: themePack,
+      ),
+    );
 
     setState(() {
       _quoteIndex = nextIndex;
-      _activeQuote = quotes[nextIndex];
+      _activeQuote = selectedLine.text;
       _bubbleVisible = true;
     });
 

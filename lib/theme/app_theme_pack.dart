@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'voice_pack.dart';
+
 /// Immutable theme pack describing colors, visual/audio asset slots, and
 /// companion persona copy for HakimiVocab.
 ///
@@ -188,6 +190,38 @@ class AppThemePack {
   final String spellingCompletedSubtitle;
 
   bool get isDefault => id == AppThemePacks.defaultId;
+
+  /// Home-screen Hakimi tap quotes paired 1:1 with canonical IDs
+  /// (`home_01`, `home_02`, ...).
+  List<VoiceLine> get homeTapVoiceLines => List<VoiceLine>.unmodifiable([
+        for (var i = 0; i < homeTapQuotes.length; i++)
+          VoiceLine(
+            id: VoicePacks.homeLineId(i + 1),
+            text: homeTapQuotes[i],
+          ),
+      ]);
+
+  /// Cat-tree hissing lines paired 1:1 with canonical IDs
+  /// (`hiss_01`, `hiss_02`, ...).
+  List<VoiceLine> get catHissVoiceLines => List<VoiceLine>.unmodifiable([
+        for (var i = 0; i < catHissLines.length; i++)
+          VoiceLine(
+            id: VoicePacks.hissLineId(i + 1),
+            text: catHissLines[i],
+          ),
+      ]);
+
+  /// Learn session completion encouragement paired 1:1 with `cheer_01`.
+  VoiceLine get learnSummaryVoiceLine => VoiceLine(
+        id: VoicePacks.cheerLineId(1),
+        text: learnSummaryQuote,
+      );
+
+  /// Review session completion encouragement paired 1:1 with `cheer_02`.
+  VoiceLine get reviewSummaryVoiceLine => VoiceLine(
+        id: VoicePacks.cheerLineId(2),
+        text: reviewSummaryQuote,
+      );
 
   /// Formats a praise quote for a completed short-term plan using [index].
   String formatPlanPraise(String planDisplay, int index) {

@@ -29,6 +29,7 @@ class SleepingCatWidget extends StatefulWidget {
     this.cooldownDuration = const Duration(seconds: 2),
     this.onHissTriggered,
     this.onPlayHissEffect,
+    this.onPlayVoiceLine,
   });
 
   static const Key tapTargetKey = Key('sleeping_cat_tap_target');
@@ -57,6 +58,10 @@ class SleepingCatWidget extends StatefulWidget {
 
   /// Optional override for playing the theme pack's hiss sound effect.
   final Future<void> Function(AppThemePack pack)? onPlayHissEffect;
+
+  /// Optional override for playing a strictly paired [VoiceLine] clip.
+  final Future<void> Function(VoiceLine line, AppThemePack pack)?
+      onPlayVoiceLine;
 
   @override
   State<SleepingCatWidget> createState() => _SleepingCatWidgetState();
@@ -132,10 +137,11 @@ class _SleepingCatWidgetState extends State<SleepingCatWidget>
   void _handleTap(AppThemePack theme) {
     if (_inCooldown) return;
 
-    final lines = theme.catHissLines;
-    final nextLine = lines.isEmpty
-        ? ''
-        : lines[_lineCursor % lines.length].trim();
+    final voiceLines = theme.catHissVoiceLines;
+    final VoiceLine? selectedLine = voiceLines.isEmpty
+        ? null
+        : voiceLines[_lineCursor % voiceLines.length];
+    final nextLine = selectedLine?.text.trim() ?? '';
     _lineCursor++;
 
     _inCooldown = true;
@@ -145,9 +151,19 @@ class _SleepingCatWidgetState extends State<SleepingCatWidget>
     });
 
     AppHaptics.selectionClick();
+    final playVoice = widget.onPlayVoiceLine;
     final playEffect = widget.onPlayHissEffect;
-    if (playEffect != null) {
+    if (playVoice != null && selectedLine != null) {
+      unawaited(playVoice(selectedLine, theme));
+    } else if (playEffect != null) {
       unawaited(playEffect(theme));
+    } else if (selectedLine != null) {
+      unawaited(
+        AudioManager.instance.playVoiceLine(
+          selectedLine.id,
+          fallbackPack: theme,
+        ),
+      );
     } else {
       unawaited(AudioManager.instance.playHissEffect(theme));
     }
