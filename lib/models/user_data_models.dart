@@ -575,6 +575,8 @@ class UserPreferences {
     this.bookSortMode = defaultBookSortMode,
     this.pronunciationAccent = defaultPronunciationAccent,
     this.hapticEnabled = defaultHapticEnabled,
+    this.themePackId = defaultThemePackId,
+    this.showCatTree = defaultShowCatTree,
   });
 
   static const String defaultNickname = 'Hakimi 学习者';
@@ -584,6 +586,8 @@ class UserPreferences {
   static const PronunciationAccent defaultPronunciationAccent =
       PronunciationAccent.us;
   static const bool defaultHapticEnabled = false;
+  static const String defaultThemePackId = 'gemini_starry';
+  static const bool defaultShowCatTree = true;
 
   final String nickname;
   final int dailyNewGoal;
@@ -591,6 +595,8 @@ class UserPreferences {
   final BookSortMode bookSortMode;
   final PronunciationAccent pronunciationAccent;
   final bool hapticEnabled;
+  final String themePackId;
+  final bool showCatTree;
 
   UserPreferences copyWith({
     String? nickname,
@@ -599,6 +605,8 @@ class UserPreferences {
     BookSortMode? bookSortMode,
     PronunciationAccent? pronunciationAccent,
     bool? hapticEnabled,
+    String? themePackId,
+    bool? showCatTree,
   }) {
     return UserPreferences(
       nickname: nickname ?? this.nickname,
@@ -607,6 +615,8 @@ class UserPreferences {
       bookSortMode: bookSortMode ?? this.bookSortMode,
       pronunciationAccent: pronunciationAccent ?? this.pronunciationAccent,
       hapticEnabled: hapticEnabled ?? this.hapticEnabled,
+      themePackId: themePackId ?? this.themePackId,
+      showCatTree: showCatTree ?? this.showCatTree,
     );
   }
 }

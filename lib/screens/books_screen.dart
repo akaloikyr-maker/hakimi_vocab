@@ -217,6 +217,7 @@ class _BooksScreenState extends State<BooksScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final books = _visibleBooks;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
@@ -227,10 +228,10 @@ class _BooksScreenState extends State<BooksScreen> {
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
           child: Row(
             children: [
-              const Text(
+              Text(
                 '词书星图',
                 style: TextStyle(
-                  color: HakimiColors.textPrimary,
+                  color: theme.textPrimary,
                   fontSize: 21,
                   fontWeight: FontWeight.w700,
                 ),
@@ -238,8 +239,8 @@ class _BooksScreenState extends State<BooksScreen> {
               const SizedBox(width: 10),
               Text(
                 '共 ${_allBooks.length} 本离线词书',
-                style: const TextStyle(
-                  color: HakimiColors.textMuted,
+                style: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 12.5,
                 ),
               ),
@@ -267,20 +268,15 @@ class _BooksScreenState extends State<BooksScreen> {
                   });
                 },
                 labelStyle: TextStyle(
-                  color: isSelected
-                      ? HakimiColors.textPrimary
-                      : HakimiColors.textSecondary,
+                  color: isSelected ? theme.textPrimary : theme.textSecondary,
                   fontSize: 12.5,
                   fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
                 ),
-                backgroundColor:
-                    HakimiColors.surfaceCard.withValues(alpha: 0.72),
-                selectedColor:
-                    HakimiColors.primaryPurple.withValues(alpha: 0.24),
+                backgroundColor: theme.surfaceCard.withValues(alpha: 0.72),
+                selectedColor: theme.accentPrimary.withValues(alpha: 0.24),
                 side: BorderSide(
-                  color: isSelected
-                      ? HakimiColors.borderHighlight
-                      : HakimiColors.borderSubtle,
+                  color:
+                      isSelected ? theme.borderHighlight : theme.borderSubtle,
                 ),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(99),
@@ -300,20 +296,20 @@ class _BooksScreenState extends State<BooksScreen> {
             separatorBuilder: (_, _) => const SizedBox(width: 7),
             itemBuilder: (context, index) {
               if (index == 0) {
-                return const Center(
+                return Center(
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
                         Icons.sort_rounded,
                         size: 14,
-                        color: HakimiColors.textMuted,
+                        color: theme.textMuted,
                       ),
-                      SizedBox(width: 4),
+                      const SizedBox(width: 4),
                       Text(
                         '排序',
                         style: TextStyle(
-                          color: HakimiColors.textMuted,
+                          color: theme.textMuted,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w500,
                         ),
@@ -337,13 +333,13 @@ class _BooksScreenState extends State<BooksScreen> {
                   ),
                   decoration: BoxDecoration(
                     color: selected
-                        ? HakimiColors.starCyan.withValues(alpha: 0.16)
-                        : HakimiColors.bgDeep.withValues(alpha: 0.68),
+                        ? theme.accentSecondary.withValues(alpha: 0.16)
+                        : theme.bgDeep.withValues(alpha: 0.68),
                     borderRadius: BorderRadius.circular(99),
                     border: Border.all(
                       color: selected
-                          ? HakimiColors.starCyan.withValues(alpha: 0.48)
-                          : HakimiColors.borderSubtle,
+                          ? theme.accentSecondary.withValues(alpha: 0.48)
+                          : theme.borderSubtle,
                       width: 0.9,
                     ),
                   ),
@@ -352,8 +348,8 @@ class _BooksScreenState extends State<BooksScreen> {
                       mode.label,
                       style: TextStyle(
                         color: selected
-                            ? HakimiColors.starCyan
-                            : HakimiColors.textSecondary,
+                            ? theme.accentSecondary
+                            : theme.textSecondary,
                         fontSize: 11.5,
                         fontWeight:
                             selected ? FontWeight.w600 : FontWeight.w400,
@@ -368,10 +364,10 @@ class _BooksScreenState extends State<BooksScreen> {
         const SizedBox(height: 10),
         Expanded(
           child: _loading
-              ? const Center(
+              ? Center(
                   child: CircularProgressIndicator(
                     strokeWidth: 2.2,
-                    color: HakimiColors.primaryPurple,
+                    color: theme.accentPrimary,
                   ),
                 )
               : ListView.separated(
@@ -411,18 +407,18 @@ class _BooksScreenState extends State<BooksScreen> {
                                             vertical: 2.5,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: HakimiColors.bgDeep
+                                            color: theme.bgDeep
                                                 .withValues(alpha: 0.8),
                                             borderRadius:
                                                 BorderRadius.circular(8),
                                             border: Border.all(
-                                              color: HakimiColors.borderSubtle,
+                                              color: theme.borderSubtle,
                                             ),
                                           ),
                                           child: Text(
                                             _categoryLabel(book.category),
-                                            style: const TextStyle(
-                                              color: HakimiColors.softLavender,
+                                            style: TextStyle(
+                                              color: theme.accentSoft,
                                               fontSize: 10.5,
                                               fontWeight: FontWeight.w600,
                                             ),
@@ -431,8 +427,8 @@ class _BooksScreenState extends State<BooksScreen> {
                                         const SizedBox(width: 8),
                                         Text(
                                           '${book.wordCount} 词',
-                                          style: const TextStyle(
-                                            color: HakimiColors.textMuted,
+                                          style: TextStyle(
+                                            color: theme.textMuted,
                                             fontSize: 12,
                                           ),
                                         ),
@@ -440,8 +436,8 @@ class _BooksScreenState extends State<BooksScreen> {
                                           const SizedBox(width: 8),
                                           Text(
                                             '· 已学 $learnedCount 词',
-                                            style: const TextStyle(
-                                              color: HakimiColors.starCyan,
+                                            style: TextStyle(
+                                              color: theme.accentSecondary,
                                               fontSize: 11.5,
                                               fontWeight: FontWeight.w500,
                                             ),
@@ -452,8 +448,8 @@ class _BooksScreenState extends State<BooksScreen> {
                                     const SizedBox(height: 8),
                                     Text(
                                       book.name,
-                                      style: const TextStyle(
-                                        color: HakimiColors.textPrimary,
+                                      style: TextStyle(
+                                        color: theme.textPrimary,
                                         fontSize: 15.5,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -464,8 +460,8 @@ class _BooksScreenState extends State<BooksScreen> {
                                         book.description,
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: HakimiColors.textSecondary,
+                                        style: TextStyle(
+                                          color: theme.textSecondary,
                                           fontSize: 12.5,
                                           height: 1.4,
                                         ),
@@ -483,26 +479,26 @@ class _BooksScreenState extends State<BooksScreen> {
                                     vertical: 5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: HakimiColors.primaryPurple
+                                    color: theme.accentPrimary
                                         .withValues(alpha: 0.22),
                                     borderRadius: BorderRadius.circular(99),
                                     border: Border.all(
-                                      color: HakimiColors.borderHighlight,
+                                      color: theme.borderHighlight,
                                     ),
                                   ),
-                                  child: const Row(
+                                  child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(
                                         Icons.auto_awesome_rounded,
                                         size: 11,
-                                        color: HakimiColors.softLavender,
+                                        color: theme.accentSoft,
                                       ),
-                                      SizedBox(width: 4),
+                                      const SizedBox(width: 4),
                                       Text(
                                         '当前在学',
                                         style: TextStyle(
-                                          color: HakimiColors.softLavender,
+                                          color: theme.accentSoft,
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -514,8 +510,7 @@ class _BooksScreenState extends State<BooksScreen> {
                                 Icon(
                                   Icons.radio_button_unchecked_rounded,
                                   size: 20,
-                                  color: HakimiColors.textMuted
-                                      .withValues(alpha: 0.7),
+                                  color: theme.textMuted.withValues(alpha: 0.7),
                                 ),
                             ],
                           ),
@@ -527,9 +522,9 @@ class _BooksScreenState extends State<BooksScreen> {
                                 value: progressRatio,
                                 minHeight: 3,
                                 backgroundColor:
-                                    HakimiColors.bgVoid.withValues(alpha: 0.7),
-                                valueColor: const AlwaysStoppedAnimation<Color>(
-                                  HakimiColors.starCyan,
+                                    theme.bgVoid.withValues(alpha: 0.7),
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  theme.accentSecondary,
                                 ),
                               ),
                             ),

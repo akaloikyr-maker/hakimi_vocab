@@ -44,11 +44,12 @@ class SessionSummaryView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final isLearn = kind == StudySummaryKind.learn;
-    final headline = isLearn ? '本轮新词已点亮' : '本轮复习已巩固';
-    final quote = isLearn
-        ? '星光已为你记下今天的努力，明天记得来复查巩固哦！'
-        : '记忆星轨又稳固了一圈，哈基米为你点亮星芒！';
+    final headline = isLearn
+        ? theme.learnSummaryHeadline
+        : theme.reviewSummaryHeadline;
+    final quote = isLearn ? theme.learnSummaryQuote : theme.reviewSummaryQuote;
 
     return Center(
       child: SingleChildScrollView(
@@ -72,8 +73,8 @@ class SessionSummaryView extends StatelessWidget {
               Text(
                 headline,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textPrimary,
+                style: TextStyle(
+                  color: theme.textPrimary,
                   fontSize: 23,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.4,
@@ -83,8 +84,8 @@ class SessionSummaryView extends StatelessWidget {
               Text(
                 quote,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 13.5,
                   height: 1.55,
                 ),
@@ -97,7 +98,7 @@ class SessionSummaryView extends StatelessWidget {
                   vertical: 18,
                 ),
                 decoration: BoxDecoration(
-                  color: HakimiColors.surfaceCard.withValues(alpha: 0.72),
+                  color: theme.surfaceCard.withValues(alpha: 0.72),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.06),
@@ -112,7 +113,7 @@ class SessionSummaryView extends StatelessWidget {
                         label: isLearn ? '本轮学完' : '本轮复习',
                         value: '$completedCount',
                         unit: '词',
-                        accent: HakimiColors.softLavender,
+                        accent: theme.accentSoft,
                       ),
                     ),
                     _VerticalHairline(),
@@ -122,7 +123,7 @@ class SessionSummaryView extends StatelessWidget {
                         label: '一键斩词',
                         value: '$slashedCount',
                         unit: '词',
-                        accent: HakimiColors.starCyan,
+                        accent: theme.accentSecondary,
                       ),
                     ),
                     _VerticalHairline(),
@@ -132,7 +133,7 @@ class SessionSummaryView extends StatelessWidget {
                         label: '连续打卡',
                         value: '$streakDays',
                         unit: '天',
-                        accent: HakimiColors.starGold,
+                        accent: theme.accentTertiary,
                       ),
                     ),
                   ],
@@ -145,7 +146,7 @@ class SessionSummaryView extends StatelessWidget {
                   key: const Key('summary_deferred_notice'),
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: HakimiColors.textSecondary.withValues(alpha: 0.9),
+                    color: theme.textSecondary.withValues(alpha: 0.9),
                     fontSize: 12.5,
                   ),
                 ),
@@ -156,8 +157,8 @@ class SessionSummaryView extends StatelessWidget {
                   key: const Key('summary_spelling_btn'),
                   onPressed: onStartSpelling,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.starGold,
-                    foregroundColor: const Color(0xFF1A1405),
+                    backgroundColor: theme.accentTertiary,
+                    foregroundColor: theme.onAccentTertiary,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -179,8 +180,8 @@ class SessionSummaryView extends StatelessWidget {
                   key: const Key('summary_go_review_btn'),
                   onPressed: onGoToReview,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.starCyan,
-                    foregroundColor: const Color(0xFF061A26),
+                    backgroundColor: theme.accentSecondary,
+                    foregroundColor: theme.onAccentSecondary,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -201,8 +202,8 @@ class SessionSummaryView extends StatelessWidget {
                   key: const Key('summary_learn_more_btn'),
                   onPressed: onLearnMore,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -222,9 +223,9 @@ class SessionSummaryView extends StatelessWidget {
                 key: const Key('summary_home_btn'),
                 onPressed: onReturnHome,
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: HakimiColors.textPrimary,
+                  foregroundColor: theme.textPrimary,
                   side: BorderSide(
-                    color: HakimiColors.softLavender.withValues(alpha: 0.35),
+                    color: theme.accentSoft.withValues(alpha: 0.35),
                   ),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
@@ -263,6 +264,7 @@ class _SummaryStatColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -283,8 +285,8 @@ class _SummaryStatColumn extends StatelessWidget {
             const SizedBox(width: 2),
             Text(
               unit,
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 12,
               ),
             ),
@@ -293,8 +295,8 @@ class _SummaryStatColumn extends StatelessWidget {
         const SizedBox(height: 6),
         Text(
           label,
-          style: const TextStyle(
-            color: HakimiColors.textMuted,
+          style: TextStyle(
+            color: theme.textMuted,
             fontSize: 12,
           ),
         ),

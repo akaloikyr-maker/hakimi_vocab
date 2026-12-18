@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import '../screens/word_detail_screen.dart';
-import '../services/tts_service.dart';
+import '../services/audio_manager.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 
@@ -76,6 +77,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
 
   List<WordEntry> _results = const [];
   Set<int> _notebookIds = const {};
+  PronunciationAccent _accent = UserPreferences.defaultPronunciationAccent;
   int? _speakingWordId;
   bool _isSearching = false;
   String _lastQuery = '';
@@ -90,11 +92,26 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
   @override
   void initState() {
     super.initState();
+    _loadPronunciationAccent();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _focusNode.requestFocus();
       }
     });
+  }
+
+  Future<void> _loadPronunciationAccent() async {
+    try {
+      final accent = await widget.repository.getPronunciationAccent();
+      if (!mounted) return;
+      if (_accent != accent) {
+        setState(() {
+          _accent = accent;
+        });
+      }
+    } catch (_) {
+      // Keep default/last accent if preference lookup fails.
+    }
   }
 
   @override
@@ -157,7 +174,10 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
     if (widget.onSpeak != null) {
       await widget.onSpeak!(entry.word);
     } else {
-      await TtsService.instance.speak(entry.word);
+      await AudioManager.instance.playWordAudio(
+        entry.word,
+        isUs: _accent == PronunciationAccent.us,
+      );
     }
     if (!mounted) return;
     Future<void>.delayed(const Duration(milliseconds: 600), () {
@@ -218,6 +238,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
           entry: entry,
           repository: widget.repository,
           initialIsStarred: _notebookIds.contains(entry.id),
+          initialAccent: _accent,
           onSpeak: widget.onSpeak != null
               ? (text, {String language = 'en-US'}) => widget.onSpeak!(text)
               : null,
@@ -229,7 +250,10 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
       ),
     );
     if (!mounted) return;
-    await _refreshNotebookIds();
+    await Future.wait([
+      _refreshNotebookIds(),
+      _loadPronunciationAccent(),
+    ]);
   }
 
   void _applyQuickHint(String hint) {
@@ -240,6 +264,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final screenHeight = MediaQuery.sizeOf(context).height;
     final maxSheetHeight = screenHeight * 0.86;
 
@@ -253,12 +278,12 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
             maxWidth: 680,
           ),
           decoration: BoxDecoration(
-            color: HakimiColors.bgDeep.withValues(alpha: 0.97),
+            color: theme.bgDeep.withValues(alpha: 0.97),
             borderRadius: const BorderRadius.vertical(
               bottom: Radius.circular(28),
             ),
             border: Border.all(
-              color: HakimiColors.borderHighlight,
+              color: theme.borderHighlight,
               width: 1,
             ),
             boxShadow: [
@@ -280,10 +305,10 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                     children: [
                       const GeminiStarEmblem(size: 18, glowIntensity: 0.8),
                       const SizedBox(width: 8),
-                      const Text(
+                      Text(
                         '离线秒查词典',
                         style: TextStyle(
-                          color: HakimiColors.textPrimary,
+                          color: theme.textPrimary,
                           fontSize: 15.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -292,7 +317,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                       Text(
                         '本地双库 · 零流量',
                         style: TextStyle(
-                          color: HakimiColors.textMuted.withValues(alpha: 0.95),
+                          color: theme.textMuted.withValues(alpha: 0.95),
                           fontSize: 11.5,
                         ),
                       ),
@@ -300,9 +325,9 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                       IconButton(
                         key: const Key('offline_dict_close_btn'),
                         onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
-                          color: HakimiColors.textSecondary,
+                          color: theme.textSecondary,
                           size: 20,
                         ),
                         tooltip: '关闭词典',
@@ -319,19 +344,19 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                     autofocus: true,
                     textInputAction: TextInputAction.search,
                     onChanged: _onQueryChanged,
-                    style: const TextStyle(
-                      color: HakimiColors.textPrimary,
+                    style: TextStyle(
+                      color: theme.textPrimary,
                       fontSize: 15.5,
                     ),
                     decoration: InputDecoration(
                       hintText: '输入英文前缀、完整词或中文释义…',
-                      hintStyle: const TextStyle(
-                        color: HakimiColors.textMuted,
+                      hintStyle: TextStyle(
+                        color: theme.textMuted,
                         fontSize: 14,
                       ),
-                      prefixIcon: const Icon(
+                      prefixIcon: Icon(
                         Icons.search_rounded,
-                        color: HakimiColors.softLavender,
+                        color: theme.accentSoft,
                         size: 20,
                       ),
                       suffixIcon: _searchController.text.isNotEmpty
@@ -341,35 +366,31 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                                 _onQueryChanged('');
                                 _focusNode.requestFocus();
                               },
-                              icon: const Icon(
+                              icon: Icon(
                                 Icons.cancel_rounded,
-                                color: HakimiColors.textMuted,
+                                color: theme.textMuted,
                                 size: 18,
                               ),
                             )
                           : null,
                       filled: true,
-                      fillColor: HakimiColors.surfaceCard,
+                      fillColor: theme.surfaceCard,
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 13,
                       ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(18),
-                        borderSide: const BorderSide(
-                          color: HakimiColors.borderSubtle,
-                        ),
+                        borderSide: BorderSide(color: theme.borderSubtle),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(18),
-                        borderSide: const BorderSide(
-                          color: HakimiColors.borderSubtle,
-                        ),
+                        borderSide: BorderSide(color: theme.borderSubtle),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(18),
-                        borderSide: const BorderSide(
-                          color: HakimiColors.primaryPurple,
+                        borderSide: BorderSide(
+                          color: theme.accentPrimary,
                           width: 1.2,
                         ),
                       ),
@@ -378,7 +399,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                 ),
                 const SizedBox(height: 10),
                 Flexible(
-                  child: _buildBody(),
+                  child: _buildBody(theme),
                 ),
                 // Bottom subtle drag handle to pull back up.
                 GestureDetector(
@@ -395,7 +416,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                       width: 38,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                        color: theme.textMuted.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(99),
                       ),
                     ),
@@ -409,7 +430,7 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppThemePack theme) {
     if (_lastQuery.isEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
@@ -417,10 +438,10 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               '试试秒查',
               style: TextStyle(
-                color: HakimiColors.textMuted,
+                color: theme.textMuted,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -434,13 +455,13 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
                     (hint) => ActionChip(
                       label: Text(
                         hint,
-                        style: const TextStyle(
-                          color: HakimiColors.softLavender,
+                        style: TextStyle(
+                          color: theme.accentSoft,
                           fontSize: 12.5,
                         ),
                       ),
-                      backgroundColor: HakimiColors.surfaceCard,
-                      side: const BorderSide(color: HakimiColors.borderSubtle),
+                      backgroundColor: theme.surfaceCard,
+                      side: BorderSide(color: theme.borderSubtle),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(99),
                       ),
@@ -455,15 +476,15 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
     }
 
     if (_isSearching) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 28),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 28),
         child: Center(
           child: SizedBox(
             width: 22,
             height: 22,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: HakimiColors.primaryPurple,
+              color: theme.accentPrimary,
             ),
           ),
         ),
@@ -479,21 +500,21 @@ class _OfflineDictSheetState extends State<OfflineDictSheet> {
             Icon(
               Icons.travel_explore_rounded,
               size: 32,
-              color: HakimiColors.textMuted.withValues(alpha: 0.7),
+              color: theme.textMuted.withValues(alpha: 0.7),
             ),
             const SizedBox(height: 10),
             Text(
               '词库里没有找到「$_lastQuery」',
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 13.5,
               ),
             ),
             const SizedBox(height: 4),
-            const Text(
+            Text(
               '试试缩短英文前缀或换一个中文关键词',
               style: TextStyle(
-                color: HakimiColors.textMuted,
+                color: theme.textMuted,
                 fontSize: 12,
               ),
             ),
@@ -557,6 +578,7 @@ class _DictionaryResultCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final showSyllable = entry.syllableWord.isNotEmpty;
     final briefText = entry.briefTranslation;
 
@@ -565,13 +587,13 @@ class _DictionaryResultCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
-        splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.14),
+        splashColor: theme.accentPrimary.withValues(alpha: 0.14),
         child: Ink(
           padding: const EdgeInsets.fromLTRB(15, 13, 10, 13),
           decoration: BoxDecoration(
-            color: HakimiColors.surfaceCard.withValues(alpha: 0.9),
+            color: theme.surfaceCard.withValues(alpha: 0.9),
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: HakimiColors.borderSubtle),
+            border: Border.all(color: theme.borderSubtle),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -590,8 +612,8 @@ class _DictionaryResultCard extends StatelessWidget {
                           children: [
                             Text(
                               entry.word,
-                              style: const TextStyle(
-                                color: HakimiColors.textPrimary,
+                              style: TextStyle(
+                                color: theme.textPrimary,
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 0.2,
@@ -604,14 +626,14 @@ class _DictionaryResultCard extends StatelessWidget {
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: HakimiColors.primaryPurple
+                                  color: theme.accentPrimary
                                       .withValues(alpha: 0.14),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
                                   entry.syllableWord,
-                                  style: const TextStyle(
-                                    color: HakimiColors.softLavender,
+                                  style: TextStyle(
+                                    color: theme.accentSoft,
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w500,
                                   ),
@@ -620,8 +642,8 @@ class _DictionaryResultCard extends StatelessWidget {
                             if (entry.pos.isNotEmpty)
                               Text(
                                 entry.pos,
-                                style: const TextStyle(
-                                  color: HakimiColors.starCyan,
+                                style: TextStyle(
+                                  color: theme.accentSecondary,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -632,8 +654,8 @@ class _DictionaryResultCard extends StatelessWidget {
                           const SizedBox(height: 4),
                           Text(
                             _phoneticLabel,
-                            style: const TextStyle(
-                              color: HakimiColors.textMuted,
+                            style: TextStyle(
+                              color: theme.textMuted,
                               fontSize: 12,
                             ),
                           ),
@@ -651,8 +673,8 @@ class _DictionaryResultCard extends StatelessWidget {
                           ? Icons.volume_up_rounded
                           : Icons.volume_down_rounded,
                       color: isSpeaking
-                          ? HakimiColors.starCyan
-                          : HakimiColors.textSecondary,
+                          ? theme.accentSecondary
+                          : theme.textSecondary,
                       size: 20,
                     ),
                   ),
@@ -666,8 +688,8 @@ class _DictionaryResultCard extends StatelessWidget {
                           ? Icons.bookmark_rounded
                           : Icons.bookmark_add_outlined,
                       color: isStarred
-                          ? HakimiColors.starGold
-                          : HakimiColors.textSecondary,
+                          ? theme.accentTertiary
+                          : theme.textSecondary,
                       size: 20,
                     ),
                   ),
@@ -683,8 +705,8 @@ class _DictionaryResultCard extends StatelessWidget {
                         briefText,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: HakimiColors.textSecondary,
+                        style: TextStyle(
+                          color: theme.textSecondary,
                           fontSize: 13.5,
                           height: 1.45,
                         ),
@@ -694,7 +716,7 @@ class _DictionaryResultCard extends StatelessWidget {
                     Icon(
                       Icons.chevron_right_rounded,
                       size: 18,
-                      color: HakimiColors.textMuted.withValues(alpha: 0.78),
+                      color: theme.textMuted.withValues(alpha: 0.78),
                     ),
                   ],
                 ),

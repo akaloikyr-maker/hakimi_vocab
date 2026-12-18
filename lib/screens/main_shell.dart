@@ -175,10 +175,11 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       extendBody: true,
       body: Stack(
         fit: StackFit.expand,
@@ -234,8 +235,8 @@ class _MainShellState extends State<MainShell> {
           ),
           // Prevent momentary Home flash before initial check-in status resolves.
           if (!_initialCheckResolved)
-            const Positioned.fill(
-              child: ColoredBox(color: Color(0xFF0E0E11)),
+            Positioned.fill(
+              child: ColoredBox(color: theme.homeBackdropBase),
             ),
           // Fullscreen 4-stage unboxing check-in / replay ceremony above everything.
           if (_showCeremony)
@@ -271,13 +272,14 @@ class _FloatingStarryNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
       decoration: BoxDecoration(
-        color: HakimiColors.surfaceCard.withValues(alpha: 0.92),
+        color: theme.surfaceCard.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(99),
         border: Border.all(
-          color: HakimiColors.borderHighlight.withValues(alpha: 0.55),
+          color: theme.borderHighlight.withValues(alpha: 0.55),
           width: 1,
         ),
         boxShadow: [
@@ -303,7 +305,7 @@ class _FloatingStarryNavBar extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 9),
                 decoration: BoxDecoration(
                   color: selected
-                      ? HakimiColors.primaryPurple.withValues(alpha: 0.2)
+                      ? theme.accentPrimary.withValues(alpha: 0.2)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(99),
                 ),
@@ -313,17 +315,13 @@ class _FloatingStarryNavBar extends StatelessWidget {
                     Icon(
                       selected ? activeIcon : icon,
                       size: 19,
-                      color: selected
-                          ? HakimiColors.softLavender
-                          : HakimiColors.textMuted,
+                      color: selected ? theme.accentSoft : theme.textMuted,
                     ),
                     const SizedBox(width: 6),
                     Text(
                       label,
                       style: TextStyle(
-                        color: selected
-                            ? HakimiColors.textPrimary
-                            : HakimiColors.textMuted,
+                        color: selected ? theme.textPrimary : theme.textMuted,
                         fontSize: 13,
                         fontWeight:
                             selected ? FontWeight.w600 : FontWeight.w500,

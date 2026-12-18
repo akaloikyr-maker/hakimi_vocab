@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/audio_manager.dart';
 import '../theme/app_theme.dart';
 
 /// Callback for invoking offline TTS playback on a word, phrase, or sentence.
@@ -852,8 +853,18 @@ class _WordDetailContentState extends State<WordDetailContent> {
     return (displayAccent: PronunciationAccent.uk, phonetic: '');
   }
 
+  Future<void> _invokeSpeak(String text, {String language = 'en-US'}) async {
+    if (widget.onSpeak != null) {
+      await widget.onSpeak!(text, language: language);
+    } else {
+      await AudioManager.instance.playWordAudio(
+        text,
+        isUs: AudioManager.isUsFromLanguage(language),
+      );
+    }
+  }
+
   Future<void> _openExplanationModal() {
-    final resolved = _resolvePhonetic();
     return showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
@@ -866,8 +877,8 @@ class _WordDetailContentState extends State<WordDetailContent> {
           orderedSentences: _orderedSentences,
           exchangeItems: _exchangeItems,
           highlightRegex: _highlightRegex,
-          ttsLanguage: resolved.displayAccent.ttsLanguage,
-          onSpeak: widget.onSpeak,
+          ttsLanguage: widget.accent.ttsLanguage,
+          onSpeak: _invokeSpeak,
         );
       },
       transitionBuilder: (_, animation, _, child) {
@@ -905,12 +916,10 @@ class _WordDetailContentState extends State<WordDetailContent> {
           onToggleAccent: widget.onAccentChanged != null
               ? () => widget.onAccentChanged!(widget.accent.toggled)
               : null,
-          onSpeakWord: widget.onSpeak != null
-              ? () => widget.onSpeak!(
-                    widget.entry.word,
-                    language: resolvedPhonetic.displayAccent.ttsLanguage,
-                  )
-              : null,
+          onSpeakWord: () => _invokeSpeak(
+            widget.entry.word,
+            language: widget.accent.ttsLanguage,
+          ),
           onTapMeaning: _openExplanationModal,
         ),
         if (featuredSentence != null) ...[
@@ -918,12 +927,10 @@ class _WordDetailContentState extends State<WordDetailContent> {
           _FeaturedSentenceCard(
             sentence: featuredSentence,
             highlightRegex: _highlightRegex,
-            onSpeak: widget.onSpeak != null
-                ? () => widget.onSpeak!(
-                      featuredSentence.en,
-                      language: resolvedPhonetic.displayAccent.ttsLanguage,
-                    )
-                : null,
+            onSpeak: () => _invokeSpeak(
+              featuredSentence.en,
+              language: widget.accent.ttsLanguage,
+            ),
             onExpand: _openExplanationModal,
           ),
         ],
@@ -941,12 +948,10 @@ class _WordDetailContentState extends State<WordDetailContent> {
             exchangeItems: _exchangeItems,
             remMethod: _remMethod,
             synonyms: _validSynonyms,
-            onSpeakPhrase: widget.onSpeak != null
-                ? (text) => widget.onSpeak!(
-                      text,
-                      language: resolvedPhonetic.displayAccent.ttsLanguage,
-                    )
-                : null,
+            onSpeakPhrase: (text) => _invokeSpeak(
+              text,
+              language: widget.accent.ttsLanguage,
+            ),
             onWordTap: widget.onWordTap,
           ),
         ],
@@ -973,10 +978,11 @@ class _MinimalDarkCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: HakimiColors.surfaceCard.withValues(alpha: 0.62),
+        color: theme.surfaceCard.withValues(alpha: 0.62),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.05),
@@ -1015,6 +1021,7 @@ class _FlatHeadwordSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final translation = entry.normalizedTranslation;
     final definition = entry.normalizedDefinition;
     final meaningSource =
@@ -1033,8 +1040,8 @@ class _FlatHeadwordSection extends StatelessWidget {
           Text(
             entry.word,
             key: const Key('word_detail_headword'),
-            style: const TextStyle(
-              color: HakimiColors.textPrimary,
+            style: TextStyle(
+              color: theme.textPrimary,
               fontSize: 32,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.25,
@@ -1053,8 +1060,7 @@ class _FlatHeadwordSection extends StatelessWidget {
                   key: const Key('word_detail_accent_toggle'),
                   onTap: onToggleAccent,
                   borderRadius: BorderRadius.circular(6),
-                  splashColor:
-                      HakimiColors.primaryPurple.withValues(alpha: 0.16),
+                  splashColor: theme.accentPrimary.withValues(alpha: 0.16),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
@@ -1071,8 +1077,8 @@ class _FlatHeadwordSection extends StatelessWidget {
                       ),
                       child: Text(
                         displayAccent.shortLabel,
-                        style: const TextStyle(
-                          color: HakimiColors.starCyan,
+                        style: TextStyle(
+                          color: theme.accentSecondary,
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           height: 1.15,
@@ -1090,8 +1096,7 @@ class _FlatHeadwordSection extends StatelessWidget {
                     key: const Key('word_detail_phonetic_speak'),
                     onTap: onSpeakWord,
                     borderRadius: BorderRadius.circular(8),
-                    splashColor:
-                        HakimiColors.primaryPurple.withValues(alpha: 0.16),
+                    splashColor: theme.accentPrimary.withValues(alpha: 0.16),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -1103,8 +1108,7 @@ class _FlatHeadwordSection extends StatelessWidget {
                           Icon(
                             Icons.volume_up_rounded,
                             size: 16,
-                            color: HakimiColors.softLavender
-                                .withValues(alpha: 0.88),
+                            color: theme.accentSoft.withValues(alpha: 0.88),
                           ),
                           if (phonetic.isNotEmpty) ...[
                             const SizedBox(width: 7),
@@ -1114,8 +1118,8 @@ class _FlatHeadwordSection extends StatelessWidget {
                                 key: const Key('word_detail_phonetic_text'),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: HakimiColors.textSecondary,
+                                style: TextStyle(
+                                  color: theme.textSecondary,
                                   fontSize: 14,
                                   letterSpacing: 0.15,
                                 ),
@@ -1144,16 +1148,15 @@ class _FlatHeadwordSection extends StatelessWidget {
                       key: Key('word_detail_meaning_line_$i'),
                       onTap: onTapMeaning,
                       borderRadius: BorderRadius.circular(8),
-                      splashColor:
-                          HakimiColors.primaryPurple.withValues(alpha: 0.12),
+                      splashColor: theme.accentPrimary.withValues(alpha: 0.12),
                       highlightColor:
-                          HakimiColors.primaryPurple.withValues(alpha: 0.05),
+                          theme.accentPrimary.withValues(alpha: 0.05),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           vertical: 2,
                           horizontal: 2,
                         ),
-                        child: _buildMeaningLine(meaningLines[i]),
+                        child: _buildMeaningLine(meaningLines[i], theme),
                       ),
                     ),
                   ),
@@ -1166,14 +1169,14 @@ class _FlatHeadwordSection extends StatelessWidget {
     );
   }
 
-  Widget _buildMeaningLine(String line) {
+  Widget _buildMeaningLine(String line, AppThemePack theme) {
     final underlineStyle = TextStyle(
-      color: HakimiColors.textPrimary,
+      color: theme.textPrimary,
       fontSize: 15.5,
       height: 1.62,
       decoration: TextDecoration.underline,
       decorationStyle: TextDecorationStyle.dashed,
-      decorationColor: HakimiColors.softLavender.withValues(alpha: 0.34),
+      decorationColor: theme.accentSoft.withValues(alpha: 0.34),
       decorationThickness: 1.0,
     );
 
@@ -1190,8 +1193,8 @@ class _FlatHeadwordSection extends StatelessWidget {
       children: [
         Text(
           pos,
-          style: const TextStyle(
-            color: HakimiColors.starCyan,
+          style: TextStyle(
+            color: theme.accentSecondary,
             fontSize: 13.5,
             fontWeight: FontWeight.w600,
           ),
@@ -1222,6 +1225,7 @@ class _FeaturedSentenceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final en = sentence.en.trim();
     final cn = sentence.cn.trim();
 
@@ -1259,7 +1263,7 @@ class _FeaturedSentenceCard extends StatelessWidget {
                   icon: Icon(
                     Icons.volume_up_rounded,
                     size: 17,
-                    color: HakimiColors.softLavender.withValues(alpha: 0.78),
+                    color: theme.accentSoft.withValues(alpha: 0.78),
                   ),
                 ),
             ],
@@ -1271,8 +1275,8 @@ class _FeaturedSentenceCard extends StatelessWidget {
               onTap: onExpand,
               child: Text(
                 cn,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 13.5,
                   height: 1.5,
                 ),
@@ -1293,7 +1297,7 @@ class _FeaturedSentenceCard extends StatelessWidget {
                   child: Icon(
                     Icons.open_in_full_rounded,
                     size: 15,
-                    color: HakimiColors.textMuted.withValues(alpha: 0.85),
+                    color: theme.textMuted.withValues(alpha: 0.85),
                   ),
                 ),
               ),
@@ -1338,6 +1342,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return _MinimalDarkCard(
       key: const Key('word_detail_knowledge_card'),
       padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
@@ -1348,7 +1353,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
-            child: _buildTabBody(),
+            child: _buildTabBody(theme),
           ),
           const SizedBox(height: 16),
           Row(
@@ -1356,7 +1361,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
             children: [
               for (var i = 0; i < availableTabs.length; i++) ...[
                 if (i > 0) const SizedBox(width: 6),
-                _buildTabItem(availableTabs[i]),
+                _buildTabItem(availableTabs[i], theme),
               ],
             ],
           ),
@@ -1365,16 +1370,16 @@ class _KnowledgeTabbedCard extends StatelessWidget {
     );
   }
 
-  Widget _buildTabBody() {
+  Widget _buildTabBody(AppThemePack theme) {
     return switch (selectedTab) {
-      _KnowledgeTab.phrases => _buildPhrasesBody(),
-      _KnowledgeTab.derived => _buildDerivedBody(),
-      _KnowledgeTab.root => _buildRootBody(),
-      _KnowledgeTab.synonyms => _buildSynonymsBody(),
+      _KnowledgeTab.phrases => _buildPhrasesBody(theme),
+      _KnowledgeTab.derived => _buildDerivedBody(theme),
+      _KnowledgeTab.root => _buildRootBody(theme),
+      _KnowledgeTab.synonyms => _buildSynonymsBody(theme),
     };
   }
 
-  Widget _buildPhrasesBody() {
+  Widget _buildPhrasesBody(AppThemePack theme) {
     final visibleCount = phrasesExpanded
         ? phrases.length
         : (phrases.length > 3 ? 3 : phrases.length);
@@ -1404,13 +1409,13 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: HakimiColors.textPrimary,
+                        color: theme.textPrimary,
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
                         decoration: TextDecoration.underline,
                         decorationStyle: TextDecorationStyle.dashed,
                         decorationColor:
-                            HakimiColors.textMuted.withValues(alpha: 0.32),
+                            theme.textMuted.withValues(alpha: 0.32),
                         decorationThickness: 0.9,
                       ),
                     ),
@@ -1425,8 +1430,8 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
-                        style: const TextStyle(
-                          color: HakimiColors.textSecondary,
+                        style: TextStyle(
+                          color: theme.textSecondary,
                           fontSize: 13,
                         ),
                       ),
@@ -1452,7 +1457,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                       ? '收起搭配'
                       : '查看全部 ${phrases.length} 条搭配 >',
                   style: TextStyle(
-                    color: HakimiColors.softLavender.withValues(alpha: 0.78),
+                    color: theme.accentSoft.withValues(alpha: 0.78),
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
                   ),
@@ -1465,7 +1470,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
     );
   }
 
-  Widget _buildDerivedBody() {
+  Widget _buildDerivedBody(AppThemePack theme) {
     final rows = <({String pos, WordRelItem item})>[];
     for (final group in relWords) {
       for (final item in group.words) {
@@ -1491,7 +1496,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                   ? () => onWordTap!(rows[i].item.word.trim())
                   : null,
               borderRadius: BorderRadius.circular(8),
-              splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.12),
+              splashColor: theme.accentPrimary.withValues(alpha: 0.12),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
                 child: Row(
@@ -1506,7 +1511,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: HakimiColors.starCyan.withValues(alpha: 0.85),
+                            color: theme.accentSecondary.withValues(alpha: 0.85),
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1516,8 +1521,8 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                     ],
                     Text(
                       rows[i].item.word.trim(),
-                      style: const TextStyle(
-                        color: HakimiColors.textPrimary,
+                      style: TextStyle(
+                        color: theme.textPrimary,
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1529,8 +1534,8 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                           rows[i].item.tran.trim(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: HakimiColors.textSecondary,
+                          style: TextStyle(
+                            color: theme.textSecondary,
                             fontSize: 13,
                           ),
                         ),
@@ -1541,7 +1546,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                       Icon(
                         Icons.chevron_right_rounded,
                         size: 15,
-                        color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                        color: theme.textMuted.withValues(alpha: 0.45),
                       ),
                   ],
                 ),
@@ -1555,7 +1560,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
             exchangeSummary,
             key: const Key('word_detail_exchange_footnote'),
             style: TextStyle(
-              color: HakimiColors.textMuted.withValues(alpha: 0.92),
+              color: theme.textMuted.withValues(alpha: 0.92),
               fontSize: 12,
               height: 1.5,
             ),
@@ -1565,19 +1570,19 @@ class _KnowledgeTabbedCard extends StatelessWidget {
     );
   }
 
-  Widget _buildRootBody() {
+  Widget _buildRootBody(AppThemePack theme) {
     return Text(
       remMethod,
       key: const Key('word_detail_rem_method_text'),
-      style: const TextStyle(
-        color: HakimiColors.textPrimary,
+      style: TextStyle(
+        color: theme.textPrimary,
         fontSize: 14,
         height: 1.65,
       ),
     );
   }
 
-  Widget _buildSynonymsBody() {
+  Widget _buildSynonymsBody(AppThemePack theme) {
     return Column(
       key: const Key('word_detail_synonyms_content'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1593,7 +1598,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                   Text(
                     synonyms[i].pos,
                     style: TextStyle(
-                      color: HakimiColors.starCyan.withValues(alpha: 0.85),
+                      color: theme.accentSecondary.withValues(alpha: 0.85),
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1606,8 +1611,8 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                       synonyms[i].tran,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: HakimiColors.textMuted,
+                      style: TextStyle(
+                        color: theme.textMuted,
                         fontSize: 12.5,
                       ),
                     ),
@@ -1626,7 +1631,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                   Text(
                     '·',
                     style: TextStyle(
-                      color: HakimiColors.textMuted.withValues(alpha: 0.55),
+                      color: theme.textMuted.withValues(alpha: 0.55),
                       fontSize: 13,
                     ),
                   ),
@@ -1640,8 +1645,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                         ? () => onWordTap!(synonyms[i].words[j])
                         : null,
                     borderRadius: BorderRadius.circular(6),
-                    splashColor:
-                        HakimiColors.primaryPurple.withValues(alpha: 0.14),
+                    splashColor: theme.accentPrimary.withValues(alpha: 0.14),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 3,
@@ -1650,7 +1654,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                       child: Text(
                         synonyms[i].words[j],
                         style: TextStyle(
-                          color: HakimiColors.textPrimary,
+                          color: theme.textPrimary,
                           fontSize: 14,
                           fontWeight: FontWeight.w500,
                           decoration: onWordTap != null
@@ -1658,7 +1662,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
                               : TextDecoration.none,
                           decorationStyle: TextDecorationStyle.dashed,
                           decorationColor:
-                              HakimiColors.softLavender.withValues(alpha: 0.30),
+                              theme.accentSoft.withValues(alpha: 0.30),
                         ),
                       ),
                     ),
@@ -1672,7 +1676,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
     );
   }
 
-  Widget _buildTabItem(_KnowledgeTab tab) {
+  Widget _buildTabItem(_KnowledgeTab tab, AppThemePack theme) {
     final isSelected = tab == selectedTab;
     final tabKey = switch (tab) {
       _KnowledgeTab.phrases => const Key('word_detail_tab_phrases'),
@@ -1687,7 +1691,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
         key: tabKey,
         onTap: () => onSelectTab(tab),
         borderRadius: BorderRadius.circular(10),
-        splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.12),
+        splashColor: theme.accentPrimary.withValues(alpha: 0.12),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
@@ -1701,9 +1705,7 @@ class _KnowledgeTabbedCard extends StatelessWidget {
           child: Text(
             tab.label,
             style: TextStyle(
-              color: isSelected
-                  ? HakimiColors.textPrimary
-                  : HakimiColors.textMuted,
+              color: isSelected ? theme.textPrimary : theme.textMuted,
               fontSize: 12.5,
               fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
             ),
@@ -1729,8 +1731,9 @@ class _HighlightedSentenceText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final baseStyle = TextStyle(
-      color: HakimiColors.textPrimary.withValues(alpha: 0.88),
+      color: theme.textPrimary.withValues(alpha: 0.88),
       fontSize: fontSize,
       height: 1.55,
     );
@@ -1820,6 +1823,7 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final sentences = widget.orderedSentences;
     final definitionLines = widget.entry.normalizedDefinition
         .split('\n')
@@ -1847,7 +1851,7 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                     key: const Key('word_detail_explanation_modal'),
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: HakimiColors.surfaceElevated,
+                      color: theme.surfaceElevated,
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: 0.08),
@@ -1865,11 +1869,13 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (sentences.isNotEmpty) _buildUpperSentenceZone(sentences),
+                        if (sentences.isNotEmpty)
+                          _buildUpperSentenceZone(sentences, theme),
                         _buildLowerMeaningZone(
                           definitionLines: definitionLines,
                           translationLines: translationLines,
                           showHeadwordHeader: sentences.isEmpty,
+                          theme: theme,
                         ),
                       ],
                     ),
@@ -1881,26 +1887,24 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                       key: const Key('word_detail_modal_close_btn'),
                       onTap: () => Navigator.of(context).pop(),
                       borderRadius: BorderRadius.circular(99),
-                      splashColor:
-                          HakimiColors.primaryPurple.withValues(alpha: 0.16),
+                      splashColor: theme.accentPrimary.withValues(alpha: 0.16),
                       child: Ink(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 28,
                           vertical: 11,
                         ),
                         decoration: BoxDecoration(
-                          color: HakimiColors.surfaceElevated
-                              .withValues(alpha: 0.92),
+                          color: theme.surfaceElevated.withValues(alpha: 0.92),
                           borderRadius: BorderRadius.circular(99),
                           border: Border.all(
                             color: Colors.white.withValues(alpha: 0.08),
                             width: 0.8,
                           ),
                         ),
-                        child: const Text(
+                        child: Text(
                           '收起卡片',
                           style: TextStyle(
-                            color: HakimiColors.textPrimary,
+                            color: theme.textPrimary,
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             letterSpacing: 0.3,
@@ -1918,12 +1922,15 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
     );
   }
 
-  Widget _buildUpperSentenceZone(List<WordSentence> sentences) {
+  Widget _buildUpperSentenceZone(
+    List<WordSentence> sentences,
+    AppThemePack theme,
+  ) {
     final currentSource =
         _currentPage < sentences.length ? sentences[_currentPage].source : '';
 
     return Container(
-      color: HakimiColors.surfaceElevated,
+      color: theme.surfaceElevated,
       padding: const EdgeInsets.fromLTRB(20, 18, 16, 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1933,8 +1940,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
             children: [
               Text(
                 widget.entry.word,
-                style: const TextStyle(
-                  color: HakimiColors.textPrimary,
+                style: TextStyle(
+                  color: theme.textPrimary,
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.2,
@@ -1947,8 +1954,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                     currentSource,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: HakimiColors.textMuted,
+                    style: TextStyle(
+                      color: theme.textMuted,
                       fontSize: 11.5,
                     ),
                   ),
@@ -1998,8 +2005,7 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                               icon: Icon(
                                 Icons.volume_up_rounded,
                                 size: 17,
-                                color: HakimiColors.softLavender
-                                    .withValues(alpha: 0.85),
+                                color: theme.accentSoft.withValues(alpha: 0.85),
                               ),
                             ),
                         ],
@@ -2008,8 +2014,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                         const SizedBox(height: 8),
                         Text(
                           sentence.cn,
-                          style: const TextStyle(
-                            color: HakimiColors.textSecondary,
+                          style: TextStyle(
+                            color: theme.textSecondary,
                             fontSize: 13.5,
                             height: 1.5,
                           ),
@@ -2035,8 +2041,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                       height: 5,
                       decoration: BoxDecoration(
                         color: i == _currentPage
-                            ? HakimiColors.softLavender
-                            : HakimiColors.textMuted.withValues(alpha: 0.4),
+                            ? theme.accentSoft
+                            : theme.textMuted.withValues(alpha: 0.4),
                         borderRadius: BorderRadius.circular(99),
                       ),
                     ),
@@ -2047,8 +2053,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
               Text(
                 '${_currentPage + 1}/${sentences.length}',
                 key: const Key('word_detail_modal_page_indicator'),
-                style: const TextStyle(
-                  color: HakimiColors.textMuted,
+                style: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 11.5,
                   fontWeight: FontWeight.w500,
                 ),
@@ -2064,13 +2070,14 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
     required List<String> definitionLines,
     required List<String> translationLines,
     required bool showHeadwordHeader,
+    required AppThemePack theme,
   }) {
     final hasAny = definitionLines.isNotEmpty ||
         translationLines.isNotEmpty ||
         widget.exchangeItems.isNotEmpty;
 
     return Container(
-      color: HakimiColors.bgDeep,
+      color: theme.bgDeep,
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 250),
@@ -2082,8 +2089,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
               if (showHeadwordHeader) ...[
                 Text(
                   widget.entry.word,
-                  style: const TextStyle(
-                    color: HakimiColors.textPrimary,
+                  style: TextStyle(
+                    color: theme.textPrimary,
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                   ),
@@ -2091,10 +2098,10 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                 const SizedBox(height: 12),
               ],
               if (definitionLines.isNotEmpty) ...[
-                const Text(
+                Text(
                   '英英释义',
                   style: TextStyle(
-                    color: HakimiColors.textMuted,
+                    color: theme.textMuted,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.3,
@@ -2105,8 +2112,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                   if (i > 0) const SizedBox(height: 4),
                   Text(
                     definitionLines[i],
-                    style: const TextStyle(
-                      color: HakimiColors.textSecondary,
+                    style: TextStyle(
+                      color: theme.textSecondary,
                       fontSize: 13.5,
                       height: 1.5,
                     ),
@@ -2115,10 +2122,10 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
               ],
               if (translationLines.isNotEmpty) ...[
                 if (definitionLines.isNotEmpty) const SizedBox(height: 14),
-                const Text(
+                Text(
                   '核心释义',
                   style: TextStyle(
-                    color: HakimiColors.textMuted,
+                    color: theme.textMuted,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.3,
@@ -2127,7 +2134,7 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                 const SizedBox(height: 6),
                 for (var i = 0; i < translationLines.length; i++) ...[
                   if (i > 0) const SizedBox(height: 5),
-                  _buildModalTranslationLine(translationLines[i]),
+                  _buildModalTranslationLine(translationLines[i], theme),
                 ],
               ],
               if (widget.exchangeItems.isNotEmpty) ...[
@@ -2150,8 +2157,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                         ),
                         child: Text(
                           '${item.label} ${item.word}',
-                          style: const TextStyle(
-                            color: HakimiColors.textSecondary,
+                          style: TextStyle(
+                            color: theme.textSecondary,
                             fontSize: 11.5,
                           ),
                         ),
@@ -2160,10 +2167,10 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
                 ),
               ],
               if (!hasAny)
-                const Text(
+                Text(
                   '暂无更多释义信息',
                   style: TextStyle(
-                    color: HakimiColors.textMuted,
+                    color: theme.textMuted,
                     fontSize: 13,
                   ),
                 ),
@@ -2174,13 +2181,13 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
     );
   }
 
-  Widget _buildModalTranslationLine(String line) {
+  Widget _buildModalTranslationLine(String line, AppThemePack theme) {
     final match = _posLinePattern.firstMatch(line);
     if (match == null) {
       return Text(
         line,
-        style: const TextStyle(
-          color: HakimiColors.textPrimary,
+        style: TextStyle(
+          color: theme.textPrimary,
           fontSize: 14,
           height: 1.5,
         ),
@@ -2193,8 +2200,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
       children: [
         Text(
           match.group(1)!,
-          style: const TextStyle(
-            color: HakimiColors.starCyan,
+          style: TextStyle(
+            color: theme.accentSecondary,
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
           ),
@@ -2203,8 +2210,8 @@ class _WordExplanationModalState extends State<_WordExplanationModal> {
         Expanded(
           child: Text(
             match.group(2)!,
-            style: const TextStyle(
-              color: HakimiColors.textPrimary,
+            style: TextStyle(
+              color: theme.textPrimary,
               fontSize: 14,
               height: 1.5,
             ),

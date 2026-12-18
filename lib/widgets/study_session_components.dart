@@ -7,6 +7,19 @@ import '../theme/app_theme.dart';
 /// Shared coral-red tone for error / forgot / reveal-answer accents across study flows.
 const Color studyErrorCoral = Color(0xFFF87171);
 
+/// Computes an adaptive headword font size when the upper-right cat tree
+/// companion narrows the horizontal header budget, keeping long words crisp
+/// without colliding with the companion or pushing down the 4-choice options.
+double resolveStudyHeadwordFontSize(String word, {required bool compact}) {
+  if (!compact) return 36;
+  final length = word.trim().length;
+  if (length <= 9) return 36;
+  if (length <= 12) return 31;
+  if (length <= 15) return 27;
+  if (length <= 19) return 23;
+  return 20;
+}
+
 /// Strips leading/trailing `/.../` or `[...]` delimiters from raw phonetic strings.
 String stripPhoneticDelimiters(String raw) {
   var cleaned = raw.trim();
@@ -120,6 +133,7 @@ class StudyTopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 6, 10, 4),
       child: Row(
@@ -127,10 +141,10 @@ class StudyTopBar extends StatelessWidget {
           IconButton(
             key: backButtonKey,
             onPressed: onBack,
-            icon: const Icon(
+            icon: Icon(
               Icons.arrow_back_ios_new_rounded,
               size: 19,
-              color: HakimiColors.textPrimary,
+              color: theme.textPrimary,
             ),
             tooltip: '返回',
           ),
@@ -138,11 +152,11 @@ class StudyTopBar extends StatelessWidget {
             Text(
               progressText!,
               key: progressTextKey,
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 14.5,
                 fontWeight: FontWeight.w600,
-                fontFeatures: [FontFeature.tabularFigures()],
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           const Spacer(),
@@ -155,8 +169,8 @@ class StudyTopBar extends StatelessWidget {
                 Icons.undo_rounded,
                 size: 21,
                 color: canOpenPrevWord
-                    ? HakimiColors.textSecondary
-                    : HakimiColors.textMuted.withValues(alpha: 0.35),
+                    ? theme.textSecondary
+                    : theme.textMuted.withValues(alpha: 0.35),
               ),
             ),
           if (showStarButton)
@@ -167,9 +181,7 @@ class StudyTopBar extends StatelessWidget {
               icon: Icon(
                 isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
                 size: 22,
-                color: isStarred
-                    ? HakimiColors.starGold
-                    : HakimiColors.textSecondary,
+                color: isStarred ? theme.accentTertiary : theme.textSecondary,
               ),
             ),
           if (showSlashButton)
@@ -177,7 +189,7 @@ class StudyTopBar extends StatelessWidget {
               key: slashButtonKey,
               onPressed: onSlash,
               style: TextButton.styleFrom(
-                foregroundColor: HakimiColors.starCyan,
+                foregroundColor: theme.accentSecondary,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 6,
@@ -222,6 +234,7 @@ class StudyPhoneticRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -232,7 +245,7 @@ class StudyPhoneticRow extends StatelessWidget {
             key: accentToggleKey,
             onTap: onToggleAccentAndSpeak,
             borderRadius: BorderRadius.circular(6),
-            splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.16),
+            splashColor: theme.accentPrimary.withValues(alpha: 0.16),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 3, 6, 3),
               child: Container(
@@ -246,8 +259,8 @@ class StudyPhoneticRow extends StatelessWidget {
                 ),
                 child: Text(
                   displayAccent.shortLabel,
-                  style: const TextStyle(
-                    color: HakimiColors.starCyan,
+                  style: TextStyle(
+                    color: theme.accentSecondary,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     height: 1.15,
@@ -264,7 +277,7 @@ class StudyPhoneticRow extends StatelessWidget {
               key: speakKey,
               onTap: onSpeak,
               borderRadius: BorderRadius.circular(8),
-              splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.16),
+              splashColor: theme.accentPrimary.withValues(alpha: 0.16),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 6,
@@ -276,7 +289,7 @@ class StudyPhoneticRow extends StatelessWidget {
                     Icon(
                       Icons.volume_up_rounded,
                       size: 17,
-                      color: HakimiColors.softLavender.withValues(alpha: 0.9),
+                      color: theme.accentSoft.withValues(alpha: 0.9),
                     ),
                     if (phonetic.isNotEmpty) ...[
                       const SizedBox(width: 7),
@@ -285,8 +298,8 @@ class StudyPhoneticRow extends StatelessWidget {
                           '/$phonetic/',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: HakimiColors.textSecondary,
+                          style: TextStyle(
+                            color: theme.textSecondary,
                             fontSize: 14.5,
                             letterSpacing: 0.15,
                           ),
@@ -324,24 +337,25 @@ class StudyBlurredBars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         FractionallySizedBox(
           widthFactor: firstWidthFactor,
-          child: _buildBar(firstHeight),
+          child: _buildBar(firstHeight, theme),
         ),
         SizedBox(height: spacing),
         FractionallySizedBox(
           widthFactor: secondWidthFactor,
-          child: _buildBar(secondHeight),
+          child: _buildBar(secondHeight, theme),
         ),
       ],
     );
   }
 
-  Widget _buildBar(double height) {
+  Widget _buildBar(double height, AppThemePack theme) {
     return Container(
       height: height,
       decoration: BoxDecoration(
@@ -350,8 +364,8 @@ class StudyBlurredBars extends StatelessWidget {
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
           colors: [
-            HakimiColors.surfaceElevated.withValues(alpha: 0.78),
-            HakimiColors.surfaceCard.withValues(alpha: 0.42),
+            theme.surfaceElevated.withValues(alpha: 0.78),
+            theme.surfaceCard.withValues(alpha: 0.42),
           ],
         ),
       ),
@@ -384,19 +398,20 @@ class StudyChoiceOptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final parsed = parsePosAndMeaning(translation);
     final (bgColor, borderColor, posColor, meaningColor) = switch (visualState) {
       StudyOptionVisualState.idle => (
-          HakimiColors.surfaceCard.withValues(alpha: 0.78),
+          theme.surfaceCard.withValues(alpha: 0.78),
           Colors.white.withValues(alpha: 0.06),
-          HakimiColors.textSecondary.withValues(alpha: 0.85),
-          HakimiColors.textPrimary,
+          theme.textSecondary.withValues(alpha: 0.85),
+          theme.textPrimary,
         ),
       StudyOptionVisualState.correct => (
-          HakimiColors.successMint.withValues(alpha: 0.16),
-          HakimiColors.successMint.withValues(alpha: 0.75),
-          HakimiColors.successMint.withValues(alpha: 0.9),
-          HakimiColors.successMint,
+          theme.successColor.withValues(alpha: 0.16),
+          theme.successColor.withValues(alpha: 0.75),
+          theme.successColor.withValues(alpha: 0.9),
+          theme.successColor,
         ),
       StudyOptionVisualState.wrong => (
           studyErrorCoral.withValues(alpha: 0.16),
@@ -405,10 +420,10 @@ class StudyChoiceOptionCard extends StatelessWidget {
           studyErrorCoral,
         ),
       StudyOptionVisualState.dimmed => (
-          HakimiColors.surfaceCard.withValues(alpha: 0.42),
+          theme.surfaceCard.withValues(alpha: 0.42),
           Colors.white.withValues(alpha: 0.03),
-          HakimiColors.textMuted.withValues(alpha: 0.7),
-          HakimiColors.textMuted,
+          theme.textMuted.withValues(alpha: 0.7),
+          theme.textMuted,
         ),
     };
 
@@ -417,7 +432,7 @@ class StudyChoiceOptionCard extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
-        splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.14),
+        splashColor: theme.accentPrimary.withValues(alpha: 0.14),
         child: Ink(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -481,10 +496,11 @@ class StudyUnderlineActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final enabled = onTap != null;
     final textColor = enabled
-        ? HakimiColors.textPrimary
-        : HakimiColors.textMuted.withValues(alpha: 0.55);
+        ? theme.textPrimary
+        : theme.textMuted.withValues(alpha: 0.55);
     final barColor = enabled
         ? indicatorColor
         : indicatorColor.withValues(alpha: 0.35);
@@ -502,7 +518,7 @@ class StudyUnderlineActionButton extends StatelessWidget {
           ),
           decoration: filledSurface
               ? BoxDecoration(
-                  color: HakimiColors.surfaceCard.withValues(alpha: 0.72),
+                  color: theme.surfaceCard.withValues(alpha: 0.72),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.06),
@@ -556,17 +572,18 @@ class StudyDashedMeaningBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final lines = extractCoreMeaningLines(entry, maxLines: maxLines);
     if (lines.isEmpty) return const SizedBox.shrink();
 
     final underlineStyle = TextStyle(
-      color: HakimiColors.textPrimary,
+      color: theme.textPrimary,
       fontSize: fontSize,
       fontWeight: FontWeight.w600,
       height: 1.6,
       decoration: TextDecoration.underline,
       decorationStyle: TextDecorationStyle.dashed,
-      decorationColor: HakimiColors.softLavender.withValues(alpha: 0.36),
+      decorationColor: theme.accentSoft.withValues(alpha: 0.36),
       decorationThickness: 1.0,
     );
 
@@ -589,7 +606,7 @@ class StudyDashedMeaningBlock extends StatelessWidget {
                   Text(
                     parsed.pos,
                     style: TextStyle(
-                      color: HakimiColors.starCyan,
+                      color: theme.accentSecondary,
                       fontSize: fontSize - 3.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -624,14 +641,15 @@ class StudyHighlightedEnglishText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final baseStyle = TextStyle(
-      color: HakimiColors.textPrimary.withValues(alpha: 0.88),
+      color: theme.textPrimary.withValues(alpha: 0.88),
       fontSize: fontSize,
       fontWeight: FontWeight.w400,
       height: 1.6,
     );
     final highlightStyle = TextStyle(
-      color: HakimiColors.softLavender,
+      color: theme.accentSoft,
       fontSize: fontSize,
       fontWeight: FontWeight.w700,
       height: 1.6,

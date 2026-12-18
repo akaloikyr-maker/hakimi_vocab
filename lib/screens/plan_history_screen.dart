@@ -78,8 +78,9 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Scaffold(
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       body: StarryNightBackground(
         isCheckedIn: true,
         child: SafeArea(
@@ -89,7 +90,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildTopBar(context),
+                  _buildTopBar(context, theme),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
                     child: _AchievementSummaryCard(count: _plans.length),
@@ -102,8 +103,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
                           Text(
                             '完成时间轴',
                             style: TextStyle(
-                              color: HakimiColors.textSecondary
-                                  .withValues(alpha: 0.8),
+                              color: theme.textSecondary.withValues(alpha: 0.8),
                               fontSize: 12,
                               fontWeight: FontWeight.w500,
                               letterSpacing: 0.4,
@@ -113,15 +113,14 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
                           Text(
                             '左滑删除单条记录',
                             style: TextStyle(
-                              color: HakimiColors.textMuted
-                                  .withValues(alpha: 0.78),
+                              color: theme.textMuted.withValues(alpha: 0.78),
                               fontSize: 11,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  Expanded(child: _buildBody()),
+                  Expanded(child: _buildBody(theme)),
                 ],
               ),
             ),
@@ -131,7 +130,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
     );
   }
 
-  Widget _buildTopBar(BuildContext context) {
+  Widget _buildTopBar(BuildContext context, AppThemePack theme) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 16, 6),
       child: Row(
@@ -139,20 +138,20 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
           IconButton(
             key: const Key('plan_history_back_btn'),
             onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(
+            icon: Icon(
               Icons.arrow_back_ios_new_rounded,
               size: 19,
-              color: HakimiColors.textPrimary,
+              color: theme.textPrimary,
             ),
             tooltip: '返回',
           ),
           const SizedBox(width: 2),
           const GeminiStarEmblem(size: 18, glowIntensity: 0.9),
           const SizedBox(width: 8),
-          const Text(
+          Text(
             '星光足迹',
             style: TextStyle(
-              color: HakimiColors.textPrimary,
+              color: theme.textPrimary,
               fontSize: 18,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.3,
@@ -162,7 +161,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
           Text(
             'PLAN ARCHIVE',
             style: TextStyle(
-              color: HakimiColors.textMuted.withValues(alpha: 0.8),
+              color: theme.textMuted.withValues(alpha: 0.8),
               fontSize: 10.5,
               fontWeight: FontWeight.w600,
               letterSpacing: 1.2,
@@ -173,12 +172,12 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppThemePack theme) {
     if (_loading) {
-      return const Center(
+      return Center(
         child: CircularProgressIndicator(
           strokeWidth: 2.2,
-          color: HakimiColors.primaryPurple,
+          color: theme.accentPrimary,
         ),
       );
     }
@@ -190,8 +189,8 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
           children: [
             Text(
               _errorMessage!,
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 13.5,
               ),
             ),
@@ -218,9 +217,9 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
                 height: 64,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: HakimiColors.surfaceCard.withValues(alpha: 0.72),
+                  color: theme.surfaceCard.withValues(alpha: 0.72),
                   border: Border.all(
-                    color: HakimiColors.borderSubtle,
+                    color: theme.borderSubtle,
                   ),
                 ),
                 child: const Center(
@@ -232,10 +231,10 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              const Text(
+              Text(
                 '星光足迹尚未点亮',
                 style: TextStyle(
-                  color: HakimiColors.textPrimary,
+                  color: theme.textPrimary,
                   fontSize: 15.5,
                   fontWeight: FontWeight.w600,
                 ),
@@ -245,7 +244,7 @@ class _PlanHistoryScreenState extends State<PlanHistoryScreen> {
                 '在主页写下此刻的短期目标，点亮星标封存后，\n每一份坚持都会在这里汇成星轨。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                  color: theme.textMuted.withValues(alpha: 0.92),
                   fontSize: 12.5,
                   height: 1.6,
                 ),
@@ -281,6 +280,7 @@ class _AchievementSummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return StarryGlassCard(
       highlighted: true,
       borderRadius: 22,
@@ -292,9 +292,9 @@ class _AchievementSummaryCard extends StatelessWidget {
             height: 44,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: HakimiColors.primaryPurple.withValues(alpha: 0.14),
+              color: theme.accentPrimary.withValues(alpha: 0.14),
               border: Border.all(
-                color: HakimiColors.softLavender.withValues(alpha: 0.34),
+                color: theme.accentSoft.withValues(alpha: 0.34),
               ),
             ),
             child: const Center(
@@ -309,8 +309,8 @@ class _AchievementSummaryCard extends StatelessWidget {
                 Text(
                   '累计达成 $count 项',
                   key: const Key('plan_history_total_count'),
-                  style: const TextStyle(
-                    color: HakimiColors.textPrimary,
+                  style: TextStyle(
+                    color: theme.textPrimary,
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.2,
@@ -321,8 +321,8 @@ class _AchievementSummaryCard extends StatelessWidget {
                   count > 0
                       ? '每一颗封存的星标，都是兑现给自己的约定'
                       : '专注当下唯一目标，从第一颗星标开始',
-                  style: const TextStyle(
-                    color: HakimiColors.textSecondary,
+                  style: TextStyle(
+                    color: theme.textSecondary,
                     fontSize: 12,
                   ),
                 ),
@@ -350,9 +350,9 @@ class _TimelinePlanRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final sameDay = plan.isSameDayCompleted;
-    final badgeAccent =
-        sameDay ? HakimiColors.starCyan : HakimiColors.softLavender;
+    final badgeAccent = sameDay ? theme.accentSecondary : theme.accentSoft;
 
     return IntrinsicHeight(
       child: Row(
@@ -368,7 +368,7 @@ class _TimelinePlanRow extends StatelessWidget {
                   height: 18,
                   color: isFirst
                       ? Colors.transparent
-                      : HakimiColors.softLavender.withValues(alpha: 0.22),
+                      : theme.accentSoft.withValues(alpha: 0.22),
                 ),
                 const GeminiStarEmblem(size: 13, glowIntensity: 0.72),
                 Expanded(
@@ -376,7 +376,7 @@ class _TimelinePlanRow extends StatelessWidget {
                     width: 1.2,
                     color: isLast
                         ? Colors.transparent
-                        : HakimiColors.softLavender.withValues(alpha: 0.18),
+                        : theme.accentSoft.withValues(alpha: 0.18),
                   ),
                 ),
               ],
@@ -432,12 +432,12 @@ class _TimelinePlanRow extends StatelessWidget {
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                       colors: [
-                        HakimiColors.surfaceCard.withValues(alpha: 0.88),
-                        HakimiColors.bgDeep.withValues(alpha: 0.76),
+                        theme.surfaceCard.withValues(alpha: 0.88),
+                        theme.bgDeep.withValues(alpha: 0.76),
                       ],
                     ),
                     border: Border.all(
-                      color: HakimiColors.borderSubtle,
+                      color: theme.borderSubtle,
                       width: 1,
                     ),
                   ),
@@ -446,8 +446,8 @@ class _TimelinePlanRow extends StatelessWidget {
                     children: [
                       Text(
                         plan.content,
-                        style: const TextStyle(
-                          color: HakimiColors.textPrimary,
+                        style: TextStyle(
+                          color: theme.textPrimary,
                           fontSize: 14.5,
                           fontWeight: FontWeight.w500,
                           height: 1.45,
@@ -459,14 +459,13 @@ class _TimelinePlanRow extends StatelessWidget {
                           Icon(
                             Icons.schedule_rounded,
                             size: 13,
-                            color: HakimiColors.textMuted
-                                .withValues(alpha: 0.88),
+                            color: theme.textMuted.withValues(alpha: 0.88),
                           ),
                           const SizedBox(width: 5),
                           Text(
                             plan.formattedCompletedAt,
-                            style: const TextStyle(
-                              color: HakimiColors.textMuted,
+                            style: TextStyle(
+                              color: theme.textMuted,
                               fontSize: 11.5,
                               letterSpacing: 0.2,
                             ),

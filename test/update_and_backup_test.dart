@@ -152,6 +152,7 @@ void main() {
           dailyNewGoal: 45,
           dailyReviewCap: 180,
           bookSortMode: BookSortMode.progressDesc,
+          themePackId: 'obsidian_amber',
         ),
         wordProgressRows: [
           WordProgress(
@@ -242,6 +243,7 @@ void main() {
       expect(parsed.preferences.dailyNewGoal, 45);
       expect(parsed.preferences.dailyReviewCap, 180);
       expect(parsed.preferences.bookSortMode, BookSortMode.progressDesc);
+      expect(parsed.preferences.themePackId, 'obsidian_amber');
 
       final summary = parsed.summary;
       expect(summary.wordProgressCount, 2);

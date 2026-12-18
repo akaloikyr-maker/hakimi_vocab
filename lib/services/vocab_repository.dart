@@ -163,6 +163,8 @@ class ProfileOverviewData {
     this.completedPlanCount = 0,
     this.pronunciationAccent = UserPreferences.defaultPronunciationAccent,
     this.hapticEnabled = UserPreferences.defaultHapticEnabled,
+    this.themePackId = UserPreferences.defaultThemePackId,
+    this.showCatTree = UserPreferences.defaultShowCatTree,
   });
 
   final UserStudyStats userStats;
@@ -175,6 +177,8 @@ class ProfileOverviewData {
   final int completedPlanCount;
   final PronunciationAccent pronunciationAccent;
   final bool hapticEnabled;
+  final String themePackId;
+  final bool showCatTree;
 
   /// Remaining unlearned words in the active wordbook.
   int get remainingUnlearnedInCurrentBook {
@@ -224,6 +228,14 @@ abstract class VocabRepository {
   Future<bool> getHapticEnabled();
 
   Future<void> updateHapticEnabled(bool enabled);
+
+  Future<String> getThemePackId();
+
+  Future<void> updateThemePackId(String themePackId);
+
+  Future<bool> getShowCatTree();
+
+  Future<void> updateShowCatTree(bool show);
 
   Future<void> clearAllUserData();
 
@@ -459,6 +471,26 @@ class SqliteVocabRepository implements VocabRepository {
   }
 
   @override
+  Future<String> getThemePackId() {
+    return _db.getThemePackId();
+  }
+
+  @override
+  Future<void> updateThemePackId(String themePackId) {
+    return _db.setThemePackId(themePackId);
+  }
+
+  @override
+  Future<bool> getShowCatTree() {
+    return _db.getShowCatTree();
+  }
+
+  @override
+  Future<void> updateShowCatTree(bool show) {
+    return _db.setShowCatTree(show);
+  }
+
+  @override
   Future<void> clearAllUserData() {
     return _db.clearAllUserData();
   }
@@ -531,6 +563,8 @@ class SqliteVocabRepository implements VocabRepository {
       completedPlanCount: results[4] as int,
       pronunciationAccent: prefs.pronunciationAccent,
       hapticEnabled: prefs.hapticEnabled,
+      themePackId: prefs.themePackId,
+      showCatTree: prefs.showCatTree,
     );
   }
 

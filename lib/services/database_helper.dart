@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../theme/app_theme_pack.dart';
 import '../utils/app_haptics.dart';
 import 'study_engine.dart';
 import 'user_data_backup.dart';
@@ -46,6 +47,8 @@ class DatabaseHelper {
   static const String _prefBookSortMode = 'hakimi_book_sort_mode';
   static const String _prefPronunciationAccent = 'hakimi_pronunciation_accent';
   static const String _prefHapticEnabled = 'hakimi_haptic_enabled';
+  static const String _prefThemePackId = 'hakimi_theme_pack_id';
+  static const String _prefShowCatTree = 'hakimi_show_cat_tree';
 
   /// Keys preserved when clearing user study data so app preferences & vocab
   /// asset sync metadata remain intact.
@@ -60,6 +63,8 @@ class DatabaseHelper {
     _prefBookSortMode,
     _prefPronunciationAccent,
     _prefHapticEnabled,
+    _prefThemePackId,
+    _prefShowCatTree,
   };
 
   /// Default active wordbook ID bound on first launch.
@@ -85,6 +90,12 @@ class DatabaseHelper {
   /// Default interactive haptic feedback toggle (disabled by default).
   static const bool defaultHapticEnabled =
       UserPreferences.defaultHapticEnabled;
+
+  /// Default active visual theme pack identifier.
+  static const String defaultThemePackId = UserPreferences.defaultThemePackId;
+
+  /// Default study-screen sleeping cat tree companion visibility (enabled by default).
+  static const bool defaultShowCatTree = UserPreferences.defaultShowCatTree;
 
   static const int _sqlChunkSize = 500;
 
@@ -1627,6 +1638,32 @@ class DatabaseHelper {
     await prefs.setBool(_prefHapticEnabled, enabled);
   }
 
+  /// Returns the persisted theme pack ID, defaulting to [defaultThemePackId].
+  Future<String> getThemePackId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return AppThemePacks.normalizeId(prefs.getString(_prefThemePackId));
+  }
+
+  /// Persists the selected theme pack ID (normalized to a valid built-in ID).
+  Future<void> setThemePackId(String themePackId) async {
+    final normalized = AppThemePacks.normalizeId(themePackId);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefThemePackId, normalized);
+  }
+
+  /// Returns whether the sleeping cat tree companion is shown on study screens,
+  /// defaulting to [defaultShowCatTree] (`true`).
+  Future<bool> getShowCatTree() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_prefShowCatTree) ?? defaultShowCatTree;
+  }
+
+  /// Persists the sleeping cat tree companion visibility toggle.
+  Future<void> setShowCatTree(bool show) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefShowCatTree, show);
+  }
+
   /// Reads all unified user preferences in one SharedPreferences lookup.
   Future<UserPreferences> getUserPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1635,8 +1672,10 @@ class DatabaseHelper {
     final rawReviewCap = prefs.getInt(_prefDailyReviewCap);
     final rawSortMode = prefs.getString(_prefBookSortMode);
     final rawAccent = prefs.getString(_prefPronunciationAccent);
+    final rawThemePackId = prefs.getString(_prefThemePackId);
     final hapticEnabled =
         prefs.getBool(_prefHapticEnabled) ?? defaultHapticEnabled;
+    final showCatTree = prefs.getBool(_prefShowCatTree) ?? defaultShowCatTree;
     AppHaptics.setEnabled(hapticEnabled);
 
     return UserPreferences(
@@ -1652,6 +1691,8 @@ class DatabaseHelper {
       bookSortMode: BookSortMode.fromStorageKey(rawSortMode),
       pronunciationAccent: PronunciationAccent.fromStorageKey(rawAccent),
       hapticEnabled: hapticEnabled,
+      themePackId: AppThemePacks.normalizeId(rawThemePackId),
+      showCatTree: showCatTree,
     );
   }
 
@@ -1712,6 +1753,8 @@ class DatabaseHelper {
         dailyNewGoal: prefs.dailyNewGoal,
         dailyReviewCap: prefs.dailyReviewCap,
         bookSortMode: prefs.bookSortMode,
+        themePackId: prefs.themePackId,
+        showCatTree: prefs.showCatTree,
       ),
       wordProgressRows: wordProgressRows,
       dailyLogRows: dailyLogRows,
@@ -1784,6 +1827,11 @@ class DatabaseHelper {
       prefs.setInt(_prefDailyNewGoal, restoredPrefs.dailyNewGoal),
       prefs.setInt(_prefDailyReviewCap, restoredPrefs.dailyReviewCap),
       prefs.setString(_prefBookSortMode, restoredPrefs.bookSortMode.storageKey),
+      prefs.setString(
+        _prefThemePackId,
+        AppThemePacks.normalizeId(restoredPrefs.themePackId),
+      ),
+      prefs.setBool(_prefShowCatTree, restoredPrefs.showCatTree),
     ]);
 
     return backup.summary;

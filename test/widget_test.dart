@@ -34,6 +34,8 @@ class _FakeVocabRepository implements VocabRepository {
     int initialTodayNewCount = 4,
     int initialTodayReviewCount = 6,
     bool initialHapticEnabled = UserPreferences.defaultHapticEnabled,
+    String initialThemePackId = UserPreferences.defaultThemePackId,
+    bool initialShowCatTree = UserPreferences.defaultShowCatTree,
     this.useDynamicStudyStats = false,
   })  : _checkedInToday = initiallyCheckedIn,
         _totalCheckedInDays = initialTotalDays,
@@ -42,7 +44,9 @@ class _FakeVocabRepository implements VocabRepository {
             initialDailyNewGoal ?? UserPreferences.defaultDailyNewGoal,
         _todayNewCount = initialTodayNewCount,
         _todayReviewCount = initialTodayReviewCount,
-        _hapticEnabled = initialHapticEnabled {
+        _hapticEnabled = initialHapticEnabled,
+        _themePackId = AppThemePacks.normalizeId(initialThemePackId),
+        _showCatTree = initialShowCatTree {
     if (initialActivePlan != null) {
       _plans.add(initialActivePlan);
     }
@@ -289,6 +293,8 @@ class _FakeVocabRepository implements VocabRepository {
   PronunciationAccent _pronunciationAccent =
       UserPreferences.defaultPronunciationAccent;
   bool _hapticEnabled;
+  String _themePackId;
+  bool _showCatTree;
   bool _checkedInToday;
   int _totalCheckedInDays;
   int _streakDays;
@@ -439,6 +445,8 @@ class _FakeVocabRepository implements VocabRepository {
       bookSortMode: _bookSortMode,
       pronunciationAccent: _pronunciationAccent,
       hapticEnabled: _hapticEnabled,
+      themePackId: _themePackId,
+      showCatTree: _showCatTree,
     );
   }
 
@@ -494,6 +502,22 @@ class _FakeVocabRepository implements VocabRepository {
   Future<void> updateHapticEnabled(bool enabled) async {
     _hapticEnabled = enabled;
     AppHaptics.setEnabled(enabled);
+  }
+
+  @override
+  Future<String> getThemePackId() async => _themePackId;
+
+  @override
+  Future<void> updateThemePackId(String themePackId) async {
+    _themePackId = AppThemePacks.normalizeId(themePackId);
+  }
+
+  @override
+  Future<bool> getShowCatTree() async => _showCatTree;
+
+  @override
+  Future<void> updateShowCatTree(bool show) async {
+    _showCatTree = show;
   }
 
   @override
@@ -623,6 +647,8 @@ class _FakeVocabRepository implements VocabRepository {
       completedPlanCount: _sortedCompletedPlans.length,
       pronunciationAccent: _pronunciationAccent,
       hapticEnabled: _hapticEnabled,
+      themePackId: _themePackId,
+      showCatTree: _showCatTree,
     );
   }
 
@@ -848,6 +874,8 @@ class _FakeVocabRepository implements VocabRepository {
         dailyNewGoal: _dailyNewGoal,
         dailyReviewCap: _dailyReviewCap,
         bookSortMode: _bookSortMode,
+        themePackId: _themePackId,
+        showCatTree: _showCatTree,
       ),
       wordProgressRows: progressRows,
       dailyLogRows: dailyLogRows,
@@ -898,6 +926,8 @@ class _FakeVocabRepository implements VocabRepository {
     _dailyNewGoal = restoredPrefs.dailyNewGoal;
     _dailyReviewCap = restoredPrefs.dailyReviewCap;
     _bookSortMode = restoredPrefs.bookSortMode;
+    _themePackId = AppThemePacks.normalizeId(restoredPrefs.themePackId);
+    _showCatTree = restoredPrefs.showCatTree;
 
     return backup.summary;
   }
@@ -2796,6 +2826,238 @@ void main() {
       expect(find.byKey(const Key('unboxing_ceremony_overlay')), findsNothing);
       expect(find.text('已签 1'), findsOneWidget);
       expect(find.text('连签 1'), findsOneWidget);
+    },
+  );
+
+  test(
+    'AppThemePacks preserves default gemini_starry zero-regression tokens, asset slots, and SharedPreferences persistence',
+    () async {
+      const defaultPack = AppThemePacks.geminiStarry;
+      const amberPack = AppThemePacks.obsidianAmber;
+
+      expect(AppThemePacks.defaultId, 'gemini_starry');
+      expect(UserPreferences.defaultThemePackId, 'gemini_starry');
+      expect(const UserPreferences().themePackId, 'gemini_starry');
+      expect(AppThemePacks.builtIn.map((p) => p.id), [
+        'gemini_starry',
+        'obsidian_amber',
+      ]);
+      expect(AppThemePacks.byId('unknown_skin').id, 'gemini_starry');
+      expect(AppThemePacks.byId(null).id, 'gemini_starry');
+      expect(AppThemePacks.byId('obsidian_amber').id, 'obsidian_amber');
+
+      // Default theme zero-regression color & artwork assertions.
+      expect(defaultPack.bgVoid, HakimiColors.bgVoid);
+      expect(defaultPack.bgDeep, HakimiColors.bgDeep);
+      expect(defaultPack.bgIndigo, HakimiColors.bgIndigo);
+      expect(defaultPack.surfaceCard, HakimiColors.surfaceCard);
+      expect(defaultPack.surfaceElevated, HakimiColors.surfaceElevated);
+      expect(defaultPack.accentPrimary, HakimiColors.primaryPurple);
+      expect(defaultPack.accentDeep, HakimiColors.deepPurple);
+      expect(defaultPack.accentSoft, HakimiColors.softLavender);
+      expect(defaultPack.accentSecondary, HakimiColors.starCyan);
+      expect(defaultPack.accentTertiary, HakimiColors.starGold);
+      expect(defaultPack.textPrimary, HakimiColors.textPrimary);
+      expect(defaultPack.textSecondary, HakimiColors.textSecondary);
+      expect(defaultPack.textMuted, HakimiColors.textMuted);
+      expect(defaultPack.borderSubtle, HakimiColors.borderSubtle);
+      expect(defaultPack.borderHighlight, HakimiColors.borderHighlight);
+      expect(defaultPack.homeArtworkTint, isNull);
+      expect(defaultPack.homeBgOpenPath, 'assets/images/home_bg_open.webp');
+      expect(defaultPack.homeBgBlinkPath, 'assets/images/home_bg_blink.webp');
+
+      // Reserved cat-tree & audio asset slots on both built-in packs.
+      for (final pack in [defaultPack, amberPack]) {
+        expect(pack.sleepingCatPath, 'assets/images/cat_tree_sleep.png');
+        expect(pack.hissingCatPath, 'assets/images/cat_tree_hiss.png');
+        expect(pack.hissAudioPath, 'assets/audio/hiss.mp3');
+        expect(pack.homeTapAudioPath, 'assets/audio/meow.mp3');
+        expect(pack.previewColors.length, greaterThanOrEqualTo(3));
+        expect(pack.homeTapQuotes, isNotEmpty);
+        expect(pack.planPraiseTemplates, isNotEmpty);
+      }
+
+      // DatabaseHelper persists themePackId and preserves it when clearing caches.
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'hakimi_last_unboxing_date': '2026-12-18',
+      });
+      final db = DatabaseHelper.instance;
+      expect(await db.getThemePackId(), 'gemini_starry');
+
+      await db.setThemePackId('obsidian_amber');
+      expect(await db.getThemePackId(), 'obsidian_amber');
+      final loadedPrefs = await db.getUserPreferences();
+      expect(loadedPrefs.themePackId, 'obsidian_amber');
+
+      final rawPrefs = await SharedPreferences.getInstance();
+      await DatabaseHelper.clearUserCachePreferences(rawPrefs);
+      expect(await db.getThemePackId(), 'obsidian_amber');
+    },
+  );
+
+  testWidgets(
+    'Profile theme switcher hot-swaps full-app theme in real time, persists across restarts, and keeps default zero regression',
+    (WidgetTester tester) async {
+      final repo = _FakeVocabRepository(
+        initiallyCheckedIn: true,
+        initialTotalDays: 5,
+        initialStreakDays: 3,
+      );
+
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Verify default gemini_starry zero-regression on initial Home screen.
+      final initialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(
+        initialApp.theme?.scaffoldBackgroundColor,
+        HakimiColors.bgVoid,
+      );
+      expect(
+        initialApp.theme?.colorScheme.primary,
+        HakimiColors.primaryPurple,
+      );
+      final initialBackdrop = tester.widget<ColoredBox>(
+        find.byKey(const Key('home_root_backdrop')),
+      );
+      expect(initialBackdrop.color, AppThemePacks.geminiStarry.homeBackdropBase);
+      final initialHomeImage = tester.widget<Image>(
+        find.byKey(const Key('home_bg_open_image')),
+      );
+      expect(
+        (initialHomeImage.image as AssetImage).assetName,
+        'assets/images/home_bg_open.webp',
+      );
+
+      // Navigate to Profile tab and open the theme skin picker sheet.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 160));
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('profile_theme_pack_card')),
+        200,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('profile_scroll_view')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('profile_current_theme_name')))
+            .data,
+        '星穹 Gemini',
+      );
+
+      await tester.tap(find.byKey(const Key('profile_theme_pack_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+
+      expect(find.byKey(const Key('theme_pack_picker_sheet')), findsOneWidget);
+      expect(
+        find.byKey(const Key('theme_pack_selected_gemini_starry')),
+        findsOneWidget,
+      );
+
+      // Tap obsidian_amber -> instant live hot-swap across the whole app.
+      await tester.tap(
+        find.byKey(const Key('theme_pack_option_obsidian_amber')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+
+      expect(await repo.getThemePackId(), 'obsidian_amber');
+      expect(
+        find.byKey(const Key('theme_pack_selected_obsidian_amber')),
+        findsOneWidget,
+      );
+      final swappedApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(
+        swappedApp.theme?.scaffoldBackgroundColor,
+        AppThemePacks.obsidianAmber.bgVoid,
+      );
+      expect(
+        swappedApp.theme?.colorScheme.primary,
+        AppThemePacks.obsidianAmber.accentPrimary,
+      );
+
+      // Close sheet and verify Profile label & Home backdrop updated live.
+      await tester.tap(find.byKey(const Key('theme_pack_picker_close_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('profile_current_theme_name')))
+            .data,
+        '暖夜琥珀',
+      );
+
+      await tester.tap(find.byKey(const Key('nav_tab_0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
+
+      final amberBackdrop = tester.widget<ColoredBox>(
+        find.byKey(const Key('home_root_backdrop')),
+      );
+      expect(amberBackdrop.color, AppThemePacks.obsidianAmber.homeBackdropBase);
+
+      // JSON backup export/import preserves themePackId.
+      final exportedJson = await repo.exportUserDataBackupJson();
+      final parsedBackup = UserDataBackup.parseAndValidate(exportedJson);
+      expect(parsedBackup.preferences.themePackId, 'obsidian_amber');
+
+      // Re-mount a fresh app instance to confirm persisted theme restoration.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpWidget(
+        HakimiVocabApp(
+          repository: repo,
+          enableCeremonyVideo: false,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 180));
+
+      final restoredApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(
+        restoredApp.theme?.scaffoldBackgroundColor,
+        AppThemePacks.obsidianAmber.bgVoid,
+      );
+      expect(
+        restoredApp.theme?.colorScheme.primary,
+        AppThemePacks.obsidianAmber.accentPrimary,
+      );
+
+      // Switch back to default gemini_starry and verify zero-regression restore.
+      await tester.tap(find.byKey(const Key('nav_tab_2')));
+      await tester.pump(const Duration(milliseconds: 160));
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('profile_theme_pack_card')),
+        200,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('profile_scroll_view')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('profile_theme_pack_card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+      await tester.tap(
+        find.byKey(const Key('theme_pack_option_gemini_starry')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(await repo.getThemePackId(), 'gemini_starry');
+      final resetApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(resetApp.theme?.scaffoldBackgroundColor, HakimiColors.bgVoid);
+      expect(resetApp.theme?.colorScheme.primary, HakimiColors.primaryPurple);
     },
   );
 }

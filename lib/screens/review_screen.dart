@@ -5,12 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
-import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
 import '../widgets/session_summary_view.dart';
+import '../widgets/sleeping_cat_widget.dart';
 import '../widgets/study_session_components.dart';
 import '../widgets/word_detail_content.dart';
 import 'spelling_practice_screen.dart';
@@ -64,6 +65,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   int _streakDays = 0;
 
   PronunciationAccent _accent = UserPreferences.defaultPronunciationAccent;
+  bool _showCatTree = UserPreferences.defaultShowCatTree;
   final Set<int> _starredWordIds = <int>{};
   bool _togglingStar = false;
   bool _persistingStep = false;
@@ -104,9 +106,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
       final results = await Future.wait<Object?>([
         widget.repository.loadHomeDashboard(),
         widget.repository.getPronunciationAccent(),
+        widget.repository.getShowCatTree(),
       ]);
       final dashboard = results[0] as HomeDashboardData;
       final accent = results[1] as PronunciationAccent;
+      final showCatTree = results[2] as bool;
 
       final batch = await widget.repository.fetchTodayReviewQueue(
         dashboard.currentBook.id,
@@ -137,6 +141,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
         _reviewedTodayCount = batch.reviewedTodayCount;
         _streakDays = dashboard.checkedInStreak;
         _accent = accent;
+        _showCatTree = showCatTree;
         _starredWordIds
           ..clear()
           ..addAll(starred);
@@ -197,7 +202,10 @@ class _ReviewScreenState extends State<ReviewScreen> {
     if (widget.onSpeak != null) {
       await widget.onSpeak!(text, language: language);
     } else {
-      await TtsService.instance.speak(text, language: language);
+      await AudioManager.instance.playWordAudio(
+        text,
+        isUs: AudioManager.isUsFromLanguage(language),
+      );
     }
   }
 
@@ -217,10 +225,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
   Future<void> _handleToggleAccentAndSpeak(WordEntry word) async {
     final nextAccent = _accent.toggled;
     await _handleAccentChanged(nextAccent);
-    final resolved = resolveWordPhonetic(word, nextAccent);
     await _handleSpeak(
       word.word,
-      language: resolved.displayAccent.ttsLanguage,
+      language: nextAccent.ttsLanguage,
     );
   }
 
@@ -359,39 +366,41 @@ class _ReviewScreenState extends State<ReviewScreen> {
     required ReviewRating rating,
     required ReviewScheduleOutcome outcome,
   }) {
+    final theme = AppThemeScope.of(context);
     switch (rating) {
       case ReviewRating.know:
         if (outcome.promotedToMastered) {
           return (
             '已计入掌握 · ${outcome.intervalDays} 天后复查',
-            HakimiColors.successMint,
+            theme.successColor,
           );
         }
         if (outcome.progress.status.isMastered) {
           return (
             '长期巩固中 · ${outcome.intervalDays} 天后复查',
-            HakimiColors.successMint,
+            theme.successColor,
           );
         }
         return (
           '升至 ${outcome.intervalDays} 天后复查',
-          HakimiColors.starCyan,
+          theme.accentSecondary,
         );
       case ReviewRating.vague:
-        return ('已打回巩固 · 稍后进入词义强化', HakimiColors.warmAmber);
+        return ('已打回巩固 · 稍后进入词义强化', theme.warningColor);
       case ReviewRating.forgot:
         return ('已打回巩固 · 稍后进入重学流程', studyErrorCoral);
     }
   }
 
   (String, Color) _formatRescueStatus(ReviewStepOutcome outcome) {
+    final theme = AppThemeScope.of(context);
     if (outcome.completedInSession) {
-      return ('本轮巩固已完成', HakimiColors.successMint);
+      return ('本轮巩固已完成', theme.successColor);
     }
     if (outcome.passedStage) {
-      return ('巩固推进 · 稍后继续检验', HakimiColors.starCyan);
+      return ('巩固推进 · 稍后继续检验', theme.accentSecondary);
     }
-    return ('已打回巩固 · 稍后再次强化', HakimiColors.warmAmber);
+    return ('已打回巩固 · 稍后再次强化', theme.warningColor);
   }
 
   void _handleRescueOptionTap(int index) {
@@ -533,6 +542,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final engine = _engine;
     final currentItem = engine?.currentItem;
     final hasSession = engine != null && engine.totalInitialWords > 0;
@@ -549,7 +559,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
     return Scaffold(
       key: const Key('review_screen'),
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       body: StarryNightBackground(
         isCheckedIn: true,
         child: SafeArea(
@@ -583,7 +593,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                     showSlashButton: showSlash,
                     onSlash: _handleSlashCurrent,
                   ),
-                  Expanded(child: _buildBody()),
+                  Expanded(child: _buildBody(theme)),
                 ],
               ),
             ),
@@ -593,12 +603,12 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppThemePack theme) {
     if (_loading) {
-      return const Center(
+      return Center(
         child: CircularProgressIndicator(
           strokeWidth: 2.2,
-          color: HakimiColors.primaryPurple,
+          color: theme.accentPrimary,
         ),
       );
     }
@@ -612,8 +622,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
             children: [
               Text(
                 _errorMessage!,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 14,
                 ),
               ),
@@ -630,11 +640,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
     final engine = _engine;
     if (engine == null || engine.totalInitialWords == 0) {
-      return _buildEmptyQueueView();
+      return _buildEmptyQueueView(theme);
     }
 
     if (engine.showingDetail && engine.activeDetail != null) {
-      return _buildDetailState(engine.activeDetail!);
+      return _buildDetailState(engine.activeDetail!, theme);
     }
 
     if (engine.isFinished) {
@@ -655,16 +665,16 @@ class _ReviewScreenState extends State<ReviewScreen> {
     return switch (currentItem.stage) {
       ReviewCardStage.initialRecognize ||
       ReviewCardStage.rescueStage1 =>
-        _buildStage1Card(currentItem),
-      ReviewCardStage.rescueStage2 => _buildRescueStage2Card(currentItem),
-      ReviewCardStage.rescueStage3 => _buildRescueStage3Card(currentItem),
+        _buildStage1Card(currentItem, theme),
+      ReviewCardStage.rescueStage2 => _buildRescueStage2Card(currentItem, theme),
+      ReviewCardStage.rescueStage3 => _buildRescueStage3Card(currentItem, theme),
     };
   }
 
   /// 图一 (`initialRecognize` & `rescueStage1`): Top-left word + single
   /// preferred phonetic + blurred meaning bars + 2-line recall guide +
   /// 3-column `认识 / 模糊 / 不认识`.
-  Widget _buildStage1Card(ReviewSessionItem item) {
+  Widget _buildStage1Card(ReviewSessionItem item, AppThemePack theme) {
     final word = item.word;
     final resolved = resolveWordPhonetic(word, _accent);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -687,8 +697,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
                     Text(
                       word.word,
                       key: const Key('review_recall_word'),
-                      style: const TextStyle(
-                        color: HakimiColors.textPrimary,
+                      style: TextStyle(
+                        color: theme.textPrimary,
                         fontSize: 36,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.25,
@@ -705,7 +715,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                           _handleToggleAccentAndSpeak(word),
                       onSpeak: () => _handleSpeak(
                         word.word,
-                        language: resolved.displayAccent.ttsLanguage,
+                        language: _accent.ttsLanguage,
                       ),
                     ),
                     const SizedBox(height: 22),
@@ -724,13 +734,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
                       key: const Key('review_stage1_guide'),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                        color: theme.textMuted.withValues(alpha: 0.92),
                         fontSize: 13,
                         height: 1.65,
                       ),
                     ),
                     const SizedBox(height: 16),
-                    _buildThreeColumnRatingBar(),
+                    _buildThreeColumnRatingBar(theme),
                   ],
                 ),
               ],
@@ -743,10 +753,56 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
   /// 图二 (`rescueStage2`): Consistent with Learn Stage 1 — top-left word +
   /// single preferred phonetic + 4 spacious two-line CN option cards + bottom `看答案`.
-  Widget _buildRescueStage2Card(ReviewSessionItem item) {
+  Widget _buildRescueStage2Card(ReviewSessionItem item, AppThemePack theme) {
     final word = item.word;
     final resolved = resolveWordPhonetic(word, _accent);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final headwordFontSize = resolveStudyHeadwordFontSize(
+      word.word,
+      compact: _showCatTree,
+    );
+    final headerColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          word.word,
+          key: const Key('review_rescue2_word'),
+          softWrap: true,
+          maxLines: _showCatTree ? 2 : null,
+          overflow:
+              _showCatTree ? TextOverflow.ellipsis : TextOverflow.visible,
+          style: TextStyle(
+            color: theme.textPrimary,
+            fontSize: headwordFontSize,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.25,
+            height: 1.15,
+          ),
+        ),
+        const SizedBox(height: 10),
+        StudyPhoneticRow(
+          displayAccent: resolved.displayAccent,
+          phonetic: resolved.phonetic,
+          accentToggleKey: const Key('review_accent_toggle'),
+          speakKey: const Key('review_phonetic_speak'),
+          onToggleAccentAndSpeak: () => _handleToggleAccentAndSpeak(word),
+          onSpeak: () => _handleSpeak(
+            word.word,
+            language: _accent.ttsLanguage,
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          '先回想词义再选择，想不起来『看答案』',
+          style: TextStyle(
+            color: theme.textMuted.withValues(alpha: 0.92),
+            fontSize: 13.5,
+            height: 1.45,
+          ),
+        ),
+      ],
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -760,46 +816,21 @@ class _ReviewScreenState extends State<ReviewScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      word.word,
-                      key: const Key('review_rescue2_word'),
-                      style: const TextStyle(
-                        color: HakimiColors.textPrimary,
-                        fontSize: 36,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.25,
-                        height: 1.15,
+                if (_showCatTree)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(child: headerColumn),
+                      const SizedBox(width: 10),
+                      const SleepingCatWidget(
+                        key: Key('review_stage2_sleeping_cat'),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    StudyPhoneticRow(
-                      displayAccent: resolved.displayAccent,
-                      phonetic: resolved.phonetic,
-                      accentToggleKey: const Key('review_accent_toggle'),
-                      speakKey: const Key('review_phonetic_speak'),
-                      onToggleAccentAndSpeak: () =>
-                          _handleToggleAccentAndSpeak(word),
-                      onSpeak: () => _handleSpeak(
-                        word.word,
-                        language: resolved.displayAccent.ttsLanguage,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      '先回想词义再选择，想不起来『看答案』',
-                      style: TextStyle(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
-                        fontSize: 13.5,
-                        height: 1.45,
-                      ),
-                    ),
-                  ],
-                ),
+                    ],
+                  )
+                else
+                  headerColumn,
                 Padding(
-                  padding: const EdgeInsets.only(top: 28),
+                  padding: EdgeInsets.only(top: _showCatTree ? 22 : 28),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
@@ -841,7 +872,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   /// 图三 (`rescueStage3` · 看中想英): Top-left masked English word bars +
   /// core POS & CN meaning with dashed underline + 2-line recall guide +
   /// 3-column `认识 / 模糊 / 不认识`.
-  Widget _buildRescueStage3Card(ReviewSessionItem item) {
+  Widget _buildRescueStage3Card(ReviewSessionItem item, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return LayoutBuilder(
@@ -886,13 +917,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
                       key: const Key('review_stage3_guide'),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                        color: theme.textMuted.withValues(alpha: 0.92),
                         fontSize: 13,
                         height: 1.65,
                       ),
                     ),
                     const SizedBox(height: 16),
-                    _buildThreeColumnRatingBar(),
+                    _buildThreeColumnRatingBar(theme),
                   ],
                 ),
               ],
@@ -903,14 +934,14 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  Widget _buildThreeColumnRatingBar() {
+  Widget _buildThreeColumnRatingBar(AppThemePack theme) {
     return Row(
       children: [
         Expanded(
           child: StudyUnderlineActionButton(
             key: const Key('review_btn_know'),
             label: ReviewRating.know.label,
-            indicatorColor: HakimiColors.successMint,
+            indicatorColor: theme.successColor,
             onTap: _persistingStep
                 ? null
                 : () => _handleRecallRating(ReviewRating.know),
@@ -921,7 +952,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
           child: StudyUnderlineActionButton(
             key: const Key('review_btn_vague'),
             label: ReviewRating.vague.label,
-            indicatorColor: HakimiColors.warmAmber,
+            indicatorColor: theme.warningColor,
             onTap: _persistingStep
                 ? null
                 : () => _handleRecallRating(ReviewRating.vague),
@@ -942,7 +973,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  Widget _buildDetailState(ReviewDetailState detail) {
+  Widget _buildDetailState(ReviewDetailState detail, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Column(
@@ -986,8 +1017,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
             key: const Key('review_detail_next_btn'),
             onPressed: _handleAdvanceFromDetail,
             style: FilledButton.styleFrom(
-              backgroundColor: HakimiColors.primaryPurple,
-              foregroundColor: const Color(0xFF120C29),
+              backgroundColor: theme.accentPrimary,
+              foregroundColor: theme.onAccentPrimary,
               padding: const EdgeInsets.symmetric(vertical: 15),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
@@ -1006,7 +1037,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  Widget _buildEmptyQueueView() {
+  Widget _buildEmptyQueueView(AppThemePack theme) {
     final capReached = _deferredCount > 0;
     return Center(
       child: Padding(
@@ -1025,8 +1056,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
                 capReached ? '今日复习上限已达成' : '今日暂无到期复习词',
                 key: const Key('review_empty_title'),
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textPrimary,
+                style: TextStyle(
+                  color: theme.textPrimary,
                   fontSize: 21,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1037,8 +1068,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
                     ? '今日已复习 $_reviewedTodayCount 词，剩余 $_deferredCount 词已自动顺延至明日。'
                     : '今日新学单词会在明天进入复习队列，按记忆曲线为你自动安排复查。',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 13.5,
                   height: 1.55,
                 ),
@@ -1048,9 +1079,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
                 key: const Key('review_empty_home_btn'),
                 onPressed: () => Navigator.of(context).pop(),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: HakimiColors.textPrimary,
+                  foregroundColor: theme.textPrimary,
                   side: BorderSide(
-                    color: HakimiColors.softLavender.withValues(alpha: 0.35),
+                    color: theme.accentSoft.withValues(alpha: 0.35),
                   ),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(

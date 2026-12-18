@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../models/user_data_models.dart';
+import '../theme/app_theme_pack.dart';
 
 /// Exception thrown when a learning-data backup JSON file fails structure or
 /// schema validation prior to restore.
@@ -66,6 +67,8 @@ class UserDataBackupPreferences {
     this.dailyNewGoal = UserPreferences.defaultDailyNewGoal,
     this.dailyReviewCap = UserPreferences.defaultDailyReviewCap,
     this.bookSortMode = UserPreferences.defaultBookSortMode,
+    this.themePackId = UserPreferences.defaultThemePackId,
+    this.showCatTree = UserPreferences.defaultShowCatTree,
   });
 
   final String nickname;
@@ -75,6 +78,8 @@ class UserDataBackupPreferences {
   final int dailyNewGoal;
   final int dailyReviewCap;
   final BookSortMode bookSortMode;
+  final String themePackId;
+  final bool showCatTree;
 
   Map<String, Object?> toJson() => {
         'nickname': nickname,
@@ -84,6 +89,8 @@ class UserDataBackupPreferences {
         'dailyNewGoal': dailyNewGoal,
         'dailyReviewCap': dailyReviewCap,
         'bookSortMode': bookSortMode.storageKey,
+        'themePackId': AppThemePacks.normalizeId(themePackId),
+        'showCatTree': showCatTree,
       };
 
   factory UserDataBackupPreferences.fromJson(Map<String, dynamic> map) {
@@ -92,6 +99,7 @@ class UserDataBackupPreferences {
     final rawNewGoal = _readOptionalInt(map['dailyNewGoal']);
     final rawReviewCap = _readOptionalInt(map['dailyReviewCap']);
     final rawHaptic = map['hapticEnabled'];
+    final rawShowCatTree = map['showCatTree'];
 
     return UserDataBackupPreferences(
       nickname: rawNickname.isNotEmpty
@@ -113,6 +121,10 @@ class UserDataBackupPreferences {
       bookSortMode: BookSortMode.fromStorageKey(
         map['bookSortMode'] as String?,
       ),
+      themePackId: AppThemePacks.normalizeId(map['themePackId'] as String?),
+      showCatTree: rawShowCatTree is bool
+          ? rawShowCatTree
+          : UserPreferences.defaultShowCatTree,
     );
   }
 }

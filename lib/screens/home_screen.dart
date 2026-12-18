@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
+import '../services/audio_manager.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -61,7 +62,6 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   static const double _artworkAspectRatio = 1530.0 / 2720.0;
-  static const Color _backdropBase = Color(0xFF0E0E11);
 
   final math.Random _random = math.Random();
 
@@ -77,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   bool _loading = true;
   String? _errorMessage;
 
-  bool _imagesPrecached = false;
+  String? _precachedThemeId;
   bool _isBlinking = false;
   Timer? _blinkScheduleTimer;
   Timer? _blinkDurationTimer;
@@ -146,10 +146,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!_imagesPrecached) {
-      _imagesPrecached = true;
-      precacheImage(const AssetImage(HomeScreen.homeBgOpenAsset), context);
-      precacheImage(const AssetImage(HomeScreen.homeBgBlinkAsset), context);
+    final theme = AppThemeScope.of(context);
+    if (_precachedThemeId != theme.id) {
+      _precachedThemeId = theme.id;
+      precacheImage(AssetImage(theme.homeBgOpenPath), context);
+      precacheImage(AssetImage(theme.homeBgBlinkPath), context);
     }
   }
 
@@ -272,7 +273,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _catPulseController.forward(from: 0.0);
     _tapSparkController.forward(from: 0.0);
 
-    final quotes = HomeScreen.tsundereQuotes;
+    final themePack = AppThemeScope.of(context);
+    unawaited(AudioManager.instance.playHomeTapEffect(themePack));
+
+    final themeQuotes = themePack.homeTapQuotes;
+    final quotes =
+        themeQuotes.isNotEmpty ? themeQuotes : HomeScreen.tsundereQuotes;
     var nextIndex = _random.nextInt(quotes.length);
     if (nextIndex == _quoteIndex && quotes.length > 1) {
       nextIndex = (_quoteIndex + 1) % quotes.length;
@@ -435,19 +441,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final trimmed = rawContent.trim();
     final display =
         trimmed.length > 16 ? '${trimmed.substring(0, 16)}…' : trimmed;
-    final templates = <String>[
-      '哟，这么快就把「$display」搞定啦？星光帮你记在小本本里了，下一个目标别偷懒！',
-      '哼，还算有点本事嘛，「$display」这就拿下了！勉为其难夸你一句很厉害。',
-      '「$display」封存成功！才、才不是特意替你开心呢，继续保持这股干劲！',
-      '盯——居然真的把「$display」完成了？星芒都为你亮了一瞬哦，下个目标也别掉链子！',
-      '不错嘛，「$display」已经收入星光足迹啦！歇一口气就准备迎接新挑战吧！',
-    ];
-    var nextIndex = _random.nextInt(templates.length);
-    if (nextIndex == _praiseQuoteIndex && templates.length > 1) {
-      nextIndex = (_praiseQuoteIndex + 1) % templates.length;
+    final theme = AppThemeScope.of(context);
+    final total = theme.planPraiseTemplates.length;
+    if (total == 0) {
+      return '「$display」已完成！';
+    }
+    var nextIndex = _random.nextInt(total);
+    if (nextIndex == _praiseQuoteIndex && total > 1) {
+      nextIndex = (_praiseQuoteIndex + 1) % total;
     }
     _praiseQuoteIndex = nextIndex;
-    return templates[nextIndex];
+    return theme.formatPlanPraise(display, nextIndex);
   }
 
   void _triggerPlanPraiseBubble(String planContent) {
@@ -546,13 +550,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     if (_loading) {
-      return const ColoredBox(
-        color: _backdropBase,
+      return ColoredBox(
+        color: theme.homeBackdropBase,
         child: Center(
           child: CircularProgressIndicator(
             strokeWidth: 2.2,
-            color: HakimiColors.primaryPurple,
+            color: theme.accentPrimary,
           ),
         ),
       );
@@ -560,7 +565,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     if (_errorMessage != null || _data == null) {
       return ColoredBox(
-        color: _backdropBase,
+        color: theme.homeBackdropBase,
         child: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
@@ -569,8 +574,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               children: [
                 Text(
                   _errorMessage ?? '暂时无法读取学习数据',
-                  style: const TextStyle(
-                    color: HakimiColors.textSecondary,
+                  style: TextStyle(
+                    color: theme.textSecondary,
                     fontSize: 14,
                   ),
                 ),
@@ -628,7 +633,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           final wavePreviewWidth = math.max(88.0, width * 0.38 - 44.0);
 
           return ColoredBox(
-            color: _backdropBase,
+            key: const Key('home_root_backdrop'),
+            color: theme.homeBackdropBase,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -681,21 +687,21 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         fit: StackFit.expand,
                         children: [
                           Image.asset(
-                            HomeScreen.homeBgOpenAsset,
+                            theme.homeBgOpenPath,
                             key: const Key('home_bg_open_image'),
                             fit: bgFit,
                             alignment: bgAlignment,
                             gaplessPlayback: true,
                             filterQuality: FilterQuality.medium,
                             errorBuilder: (context, error, stackTrace) {
-                              return const ColoredBox(color: _backdropBase);
+                              return ColoredBox(color: theme.homeBackdropBase);
                             },
                           ),
                           Opacity(
                             key: const Key('home_bg_blink_opacity'),
                             opacity: _isBlinking ? 1.0 : 0.0,
                             child: Image.asset(
-                              HomeScreen.homeBgBlinkAsset,
+                              theme.homeBgBlinkPath,
                               fit: bgFit,
                               alignment: bgAlignment,
                               gaplessPlayback: true,
@@ -710,6 +716,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
+
+                if (theme.homeArtworkTint != null)
+                  IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: const Alignment(-0.45, 0.65),
+                          radius: 1.15,
+                          colors: [
+                            theme.homeArtworkTint!,
+                            theme.homeArtworkTint!.withValues(alpha: 0.03),
+                            Colors.transparent,
+                          ],
+                          stops: const [0.0, 0.55, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
 
                 // Subtle edge vignettes keeping top stats and bottom nav bar crisp.
                 IgnorePointer(
@@ -768,6 +792,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           painter: _CatTapStarRipplePainter(
                             center: _lastCatTapPosition!,
                             progress: p,
+                            accentColor: theme.accentSoft,
                           ),
                         );
                       },
@@ -875,12 +900,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         count: data.remainingNewTarget,
                         countLabel: '今日待学',
                         bookCaption: data.currentBook.name,
-                        accentColor: HakimiColors.softLavender,
-                        tintColors: const [
-                          Color(0xAD271B47),
-                          Color(0x94141026),
-                        ],
-                        borderColor: const Color(0x66C4B5FD),
+                        accentColor: theme.accentSoft,
+                        tintColors: theme.homeLearnCardTints,
+                        borderColor: theme.homeLearnCardBorder,
                         onTap: _openLearnScreen,
                       ),
                       const SizedBox(height: 14),
@@ -889,12 +911,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         title: 'Review',
                         count: data.effectiveDueReviewCount,
                         countLabel: '今日待复习',
-                        accentColor: HakimiColors.starCyan,
-                        tintColors: const [
-                          Color(0xA81D1B3F),
-                          Color(0x90111124),
-                        ],
-                        borderColor: const Color(0x557DD3FC),
+                        accentColor: theme.accentSecondary,
+                        tintColors: theme.homeReviewCardTints,
+                        borderColor: theme.homeReviewCardBorder,
                         onTap: _openReviewScreen,
                       ),
                     ],
@@ -985,14 +1004,15 @@ class _TopCheckInStatsPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       key: const Key('home_checkin_stats_pill'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xFF141222).withValues(alpha: 0.62),
+        color: theme.homeStatsPillBg.withValues(alpha: 0.62),
         borderRadius: BorderRadius.circular(99),
         border: Border.all(
-          color: HakimiColors.softLavender.withValues(alpha: 0.20),
+          color: theme.accentSoft.withValues(alpha: 0.20),
           width: 0.9,
         ),
       ),
@@ -1002,7 +1022,7 @@ class _TopCheckInStatsPill extends StatelessWidget {
           Text(
             '已签 $totalDays',
             style: TextStyle(
-              color: HakimiColors.textPrimary.withValues(alpha: 0.88),
+              color: theme.textPrimary.withValues(alpha: 0.88),
               fontSize: 12,
               fontWeight: FontWeight.w500,
               letterSpacing: 0.3,
@@ -1012,12 +1032,12 @@ class _TopCheckInStatsPill extends StatelessWidget {
             width: 1,
             height: 10,
             margin: const EdgeInsets.symmetric(horizontal: 9),
-            color: HakimiColors.softLavender.withValues(alpha: 0.28),
+            color: theme.accentSoft.withValues(alpha: 0.28),
           ),
           Text(
             '连签 $streakDays',
             style: TextStyle(
-              color: HakimiColors.softLavender.withValues(alpha: 0.92),
+              color: theme.accentSoft.withValues(alpha: 0.92),
               fontSize: 12,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.3,
@@ -1053,6 +1073,7 @@ class _FrostedActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     const borderRadius = BorderRadius.all(Radius.circular(22));
 
     return DecoratedBox(
@@ -1144,8 +1165,7 @@ class _FrostedActionCard extends StatelessWidget {
                         Text(
                           '$countLabel ',
                           style: TextStyle(
-                            color: HakimiColors.textSecondary
-                                .withValues(alpha: 0.92),
+                            color: theme.textSecondary.withValues(alpha: 0.92),
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
                           ),
@@ -1162,8 +1182,7 @@ class _FrostedActionCard extends StatelessWidget {
                         Text(
                           ' 词',
                           style: TextStyle(
-                            color: HakimiColors.textSecondary
-                                .withValues(alpha: 0.85),
+                            color: theme.textSecondary.withValues(alpha: 0.85),
                             fontSize: 11.5,
                           ),
                         ),
@@ -1176,8 +1195,7 @@ class _FrostedActionCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: HakimiColors.softLavender
-                              .withValues(alpha: 0.56),
+                          color: theme.accentSoft.withValues(alpha: 0.56),
                           fontSize: 10.5,
                           letterSpacing: 0.2,
                         ),
@@ -1203,6 +1221,7 @@ class _TsundereSpeechBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     const bubbleRadius = BorderRadius.only(
       topLeft: Radius.circular(18),
       topRight: Radius.circular(6),
@@ -1223,12 +1242,12 @@ class _TsundereSpeechBubble extends StatelessWidget {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                const Color(0xFF221A3B).withValues(alpha: 0.78),
-                const Color(0xFF141125).withValues(alpha: 0.70),
+                theme.homeBubbleTints[0].withValues(alpha: 0.78),
+                theme.homeBubbleTints[1].withValues(alpha: 0.70),
               ],
             ),
             border: Border.all(
-              color: HakimiColors.softLavender.withValues(alpha: 0.34),
+              color: theme.accentSoft.withValues(alpha: 0.34),
               width: 1,
             ),
           ),
@@ -1252,7 +1271,7 @@ class _TsundereSpeechBubble extends StatelessWidget {
                     maxLines: 4,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: HakimiColors.textPrimary.withValues(alpha: 0.94),
+                      color: theme.textPrimary.withValues(alpha: 0.94),
                       fontSize: 12.5,
                       height: 1.45,
                       fontWeight: FontWeight.w400,
@@ -1272,10 +1291,12 @@ class _CatTapStarRipplePainter extends CustomPainter {
   const _CatTapStarRipplePainter({
     required this.center,
     required this.progress,
+    required this.accentColor,
   });
 
   final Offset center;
   final double progress;
+  final Color accentColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1285,7 +1306,7 @@ class _CatTapStarRipplePainter extends CustomPainter {
     final ringPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = (1.8 * fade).clamp(0.4, 1.8)
-      ..color = HakimiColors.softLavender.withValues(alpha: 0.55 * fade);
+      ..color = accentColor.withValues(alpha: 0.55 * fade);
     canvas.drawCircle(center, 10.0 + eased * 32.0, ringPaint);
 
     final starPath = buildGeminiFourPointStarPath(
@@ -1294,13 +1315,15 @@ class _CatTapStarRipplePainter extends CustomPainter {
     );
     canvas.drawPath(
       starPath,
-      Paint()..color = HakimiColors.softLavender.withValues(alpha: 0.85 * fade),
+      Paint()..color = accentColor.withValues(alpha: 0.85 * fade),
     );
   }
 
   @override
   bool shouldRepaint(covariant _CatTapStarRipplePainter oldDelegate) {
-    return oldDelegate.progress != progress || oldDelegate.center != center;
+    return oldDelegate.progress != progress ||
+        oldDelegate.center != center ||
+        oldDelegate.accentColor != accentColor;
   }
 }
 
@@ -1316,6 +1339,7 @@ class _LearningHeartbeatWave extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return ShaderMask(
       key: const Key('home_heartbeat_shader_mask'),
       blendMode: BlendMode.dstIn,
@@ -1341,6 +1365,7 @@ class _LearningHeartbeatWave extends StatelessWidget {
           painter: _LearningHeartbeatPainter(
             animation: animation,
             level: level,
+            theme: theme,
           ),
           size: Size.infinite,
         ),
@@ -1353,10 +1378,12 @@ class _LearningHeartbeatPainter extends CustomPainter {
   _LearningHeartbeatPainter({
     required this.animation,
     required this.level,
+    required this.theme,
   }) : super(repaint: animation);
 
   final Animation<double> animation;
   final LearningActivityLevel level;
+  final AppThemePack theme;
 
   /// Smooth EKG-inspired P-QRS-T heartbeat wavelet that wraps seamlessly when
   /// [speedCycles] is an integer multiple of 1.0 per animation loop.
@@ -1454,9 +1481,9 @@ class _LearningHeartbeatPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5)
         ..shader = LinearGradient(
           colors: [
-            HakimiColors.starCyan.withValues(alpha: 0.28),
-            HakimiColors.primaryPurple.withValues(alpha: 0.36),
-            HakimiColors.starCyan.withValues(alpha: 0.26),
+            theme.accentSecondary.withValues(alpha: 0.28),
+            theme.accentPrimary.withValues(alpha: 0.36),
+            theme.accentSecondary.withValues(alpha: 0.26),
           ],
         ).createShader(rect);
       canvas.drawPath(secondaryPath, secondaryGlow);
@@ -1465,7 +1492,7 @@ class _LearningHeartbeatPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 0.95
         ..strokeCap = StrokeCap.round
-        ..color = HakimiColors.starCyan.withValues(alpha: 0.44);
+        ..color = theme.accentSecondary.withValues(alpha: 0.44);
       canvas.drawPath(secondaryPath, secondaryCore);
     }
 
@@ -1482,31 +1509,31 @@ class _LearningHeartbeatPainter extends CustomPainter {
       }
     }
 
-    // Layer A: Soft blurred violet-blue ambient glow ribbon.
+    // Layer A: Soft blurred ambient glow ribbon.
     final (glowColors, glowWidth, glowSigma) = switch (level) {
       LearningActivityLevel.calm => (
           [
-            const Color(0xFF5B4B9E).withValues(alpha: 0.34),
-            const Color(0xFF7C5CFF).withValues(alpha: 0.38),
-            const Color(0xFF4F46A5).withValues(alpha: 0.30),
+            theme.waveCalmGlowColors[0].withValues(alpha: 0.34),
+            theme.waveCalmGlowColors[1].withValues(alpha: 0.38),
+            theme.waveCalmGlowColors[2].withValues(alpha: 0.30),
           ],
           3.4,
           5.5,
         ),
       LearningActivityLevel.active => (
           [
-            const Color(0xFF7C5CFF).withValues(alpha: 0.50),
-            const Color(0xFF818CF8).withValues(alpha: 0.58),
-            const Color(0xFF60A5FA).withValues(alpha: 0.48),
+            theme.waveActiveGlowColors[0].withValues(alpha: 0.50),
+            theme.waveActiveGlowColors[1].withValues(alpha: 0.58),
+            theme.waveActiveGlowColors[2].withValues(alpha: 0.48),
           ],
           4.0,
           6.0,
         ),
       LearningActivityLevel.energetic => (
           [
-            const Color(0xFF8B5CF6).withValues(alpha: 0.64),
-            const Color(0xFF38BDF8).withValues(alpha: 0.72),
-            const Color(0xFFC4B5FD).withValues(alpha: 0.62),
+            theme.waveEnergeticGlowColors[0].withValues(alpha: 0.64),
+            theme.waveEnergeticGlowColors[1].withValues(alpha: 0.72),
+            theme.waveEnergeticGlowColors[2].withValues(alpha: 0.62),
           ],
           4.6,
           6.8,
@@ -1522,29 +1549,29 @@ class _LearningHeartbeatPainter extends CustomPainter {
       ..shader = LinearGradient(colors: glowColors).createShader(rect);
     canvas.drawPath(primaryPath, glowPaint);
 
-    // Layer B: Ultra-fine starlight-white / pale-violet luminous core line.
+    // Layer B: Ultra-fine luminous core line.
     final (coreColors, coreWidth) = switch (level) {
       LearningActivityLevel.calm => (
           [
-            const Color(0xFF9F8FE8).withValues(alpha: 0.50),
-            const Color(0xFFD8CCFF).withValues(alpha: 0.62),
-            const Color(0xFF93C5FD).withValues(alpha: 0.46),
+            theme.waveCalmCoreColors[0].withValues(alpha: 0.50),
+            theme.waveCalmCoreColors[1].withValues(alpha: 0.62),
+            theme.waveCalmCoreColors[2].withValues(alpha: 0.46),
           ],
           1.15,
         ),
       LearningActivityLevel.active => (
           [
-            const Color(0xFFC4B5FD).withValues(alpha: 0.78),
-            const Color(0xFFF5F3FF).withValues(alpha: 0.88),
-            const Color(0xFFBAE6FD).withValues(alpha: 0.76),
+            theme.waveActiveCoreColors[0].withValues(alpha: 0.78),
+            theme.waveActiveCoreColors[1].withValues(alpha: 0.88),
+            theme.waveActiveCoreColors[2].withValues(alpha: 0.76),
           ],
           1.3,
         ),
       LearningActivityLevel.energetic => (
           [
-            const Color(0xFFE0F2FE).withValues(alpha: 0.90),
-            const Color(0xFFFFFFFF).withValues(alpha: 0.96),
-            const Color(0xFF7DD3FC).withValues(alpha: 0.88),
+            theme.waveEnergeticCoreColors[0].withValues(alpha: 0.90),
+            theme.waveEnergeticCoreColors[1].withValues(alpha: 0.96),
+            theme.waveEnergeticCoreColors[2].withValues(alpha: 0.88),
           ],
           1.45,
         ),
@@ -1585,7 +1612,7 @@ class _LearningHeartbeatPainter extends CustomPainter {
       };
 
       final moteColor = level == LearningActivityLevel.energetic && i.isEven
-          ? HakimiColors.starCyan
+          ? theme.accentSecondary
           : const Color(0xFFF5F3FF);
 
       canvas.drawCircle(
@@ -1605,7 +1632,9 @@ class _LearningHeartbeatPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LearningHeartbeatPainter oldDelegate) {
-    return oldDelegate.level != level || oldDelegate.animation != animation;
+    return oldDelegate.level != level ||
+        oldDelegate.animation != animation ||
+        oldDelegate.theme.id != theme.id;
   }
 }
 
@@ -1616,16 +1645,17 @@ class _HeartbeatPreviewBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final accent = switch (level) {
-      LearningActivityLevel.calm => HakimiColors.textSecondary,
-      LearningActivityLevel.active => HakimiColors.softLavender,
-      LearningActivityLevel.energetic => HakimiColors.starCyan,
+      LearningActivityLevel.calm => theme.textSecondary,
+      LearningActivityLevel.active => theme.accentSoft,
+      LearningActivityLevel.energetic => theme.accentSecondary,
     };
     return Container(
       key: const Key('home_heartbeat_preview_badge'),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: const Color(0xFF141126).withValues(alpha: 0.78),
+        color: theme.homeStatsPillBg.withValues(alpha: 0.78),
         borderRadius: BorderRadius.circular(99),
         border: Border.all(
           color: accent.withValues(alpha: 0.36),
@@ -1693,6 +1723,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final hasPlan = activePlan != null && activePlan!.content.trim().isNotEmpty;
     const drawerRadius = BorderRadius.only(
       topRight: Radius.circular(14),
@@ -1723,14 +1754,14 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   colors: [
-                    const Color(0xFF191430)
+                    theme.homeDrawerTints[0]
                         .withValues(alpha: lerpDouble(0.46, 0.40, t)!),
-                    const Color(0xFF0E0E15)
+                    theme.homeDrawerTints[1]
                         .withValues(alpha: lerpDouble(0.28, 0.24, t)!),
                   ],
                 ),
                 border: Border.all(
-                  color: HakimiColors.softLavender
+                  color: theme.accentSoft
                       .withValues(alpha: lerpDouble(0.14, 0.10, t)!),
                   width: 0.8,
                 ),
@@ -1772,11 +1803,10 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                             height: 5.5,
                                             decoration: BoxDecoration(
                                               shape: BoxShape.circle,
-                                              color: HakimiColors.softLavender,
+                                              color: theme.accentSoft,
                                               boxShadow: [
                                                 BoxShadow(
-                                                  color: HakimiColors
-                                                      .primaryPurple
+                                                  color: theme.accentPrimary
                                                       .withValues(alpha: 0.85),
                                                   blurRadius: 6,
                                                 ),
@@ -1794,7 +1824,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                           Text(
                                             ch,
                                             style: TextStyle(
-                                              color: HakimiColors.textSecondary
+                                              color: theme.textSecondary
                                                   .withValues(alpha: 0.78),
                                               fontSize: 9.2,
                                               fontWeight: FontWeight.w600,
@@ -1805,7 +1835,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                         Icon(
                                           Icons.chevron_right_rounded,
                                           size: 13,
-                                          color: HakimiColors.softLavender
+                                          color: theme.accentSoft
                                               .withValues(alpha: 0.76),
                                         ),
                                       ],
@@ -1822,7 +1852,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                       child: Icon(
                                         Icons.chevron_right_rounded,
                                         size: 15,
-                                        color: HakimiColors.softLavender
+                                        color: theme.accentSoft
                                             .withValues(alpha: 0.78),
                                       ),
                                     ),
@@ -1836,8 +1866,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                         Container(
                           width: 0.8,
                           height: 58,
-                          color: HakimiColors.softLavender
-                              .withValues(alpha: 0.14 * t),
+                          color: theme.accentSoft.withValues(alpha: 0.14 * t),
                         ),
                         ClipRect(
                           child: Align(
@@ -1872,8 +1901,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                             Text(
                                               'PLAN',
                                               style: TextStyle(
-                                                color: HakimiColors
-                                                    .textSecondary
+                                                color: theme.textSecondary
                                                     .withValues(alpha: 0.68),
                                                 fontSize: 10.5,
                                                 fontWeight: FontWeight.w600,
@@ -1901,8 +1929,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                                       Icons
                                                           .auto_awesome_outlined,
                                                       size: 10.5,
-                                                      color: HakimiColors
-                                                          .textSecondary
+                                                      color: theme.textSecondary
                                                           .withValues(
                                                             alpha: 0.56,
                                                           ),
@@ -1911,7 +1938,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                                     Text(
                                                       '足迹 >',
                                                       style: TextStyle(
-                                                        color: HakimiColors
+                                                        color: theme
                                                             .textSecondary
                                                             .withValues(
                                                               alpha: 0.62,
@@ -1963,8 +1990,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                                       overflow:
                                                           TextOverflow.ellipsis,
                                                       style: TextStyle(
-                                                        color: HakimiColors
-                                                            .textPrimary
+                                                        color: theme.textPrimary
                                                             .withValues(
                                                               alpha: 0.94,
                                                             ),
@@ -1996,8 +2022,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                                                 maxLines: 2,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  color: HakimiColors
-                                                      .textSecondary
+                                                  color: theme.textSecondary
                                                       .withValues(alpha: 0.48),
                                                   fontSize: 12.5,
                                                   height: 1.4,
@@ -2016,7 +2041,7 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                       ],
                     ],
                   ),
-                  // Thin glowing violet accent border anchored flush to the left screen edge.
+                  // Thin glowing accent border anchored flush to the left screen edge.
                   Positioned(
                     left: 0,
                     top: 0,
@@ -2029,16 +2054,13 @@ class _LeftEdgePlanDrawer extends StatelessWidget {
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: [
-                              HakimiColors.softLavender
-                                  .withValues(alpha: 0.90),
-                              HakimiColors.primaryPurple
-                                  .withValues(alpha: 0.34),
+                              theme.accentSoft.withValues(alpha: 0.90),
+                              theme.accentPrimary.withValues(alpha: 0.34),
                             ],
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: HakimiColors.primaryPurple
-                                  .withValues(alpha: 0.52),
+                              color: theme.accentPrimary.withValues(alpha: 0.52),
                               blurRadius: 8,
                             ),
                           ],
@@ -2068,6 +2090,7 @@ class _HollowFourPointStarButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -2082,7 +2105,10 @@ class _HollowFourPointStarButton extends StatelessWidget {
             return Transform.scale(
               scale: scale,
               child: CustomPaint(
-                painter: _HollowFourPointStarPainter(progress: p),
+                painter: _HollowFourPointStarPainter(
+                  progress: p,
+                  theme: theme,
+                ),
               ),
             );
           },
@@ -2093,9 +2119,13 @@ class _HollowFourPointStarButton extends StatelessWidget {
 }
 
 class _HollowFourPointStarPainter extends CustomPainter {
-  const _HollowFourPointStarPainter({required this.progress});
+  const _HollowFourPointStarPainter({
+    required this.progress,
+    required this.theme,
+  });
 
   final double progress;
+  final AppThemePack theme;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2108,8 +2138,8 @@ class _HollowFourPointStarPainter extends CustomPainter {
       final glowPaint = Paint()
         ..shader = RadialGradient(
           colors: [
-            HakimiColors.starGold.withValues(alpha: glowAlpha),
-            HakimiColors.primaryPurple.withValues(alpha: glowAlpha * 0.6),
+            theme.accentTertiary.withValues(alpha: glowAlpha),
+            theme.accentPrimary.withValues(alpha: glowAlpha * 0.6),
             Colors.transparent,
           ],
         ).createShader(Rect.fromCircle(center: center, radius: glowRadius));
@@ -2126,9 +2156,9 @@ class _HollowFourPointStarPainter extends CustomPainter {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            HakimiColors.starCyan.withValues(alpha: fillAlpha),
-            HakimiColors.softLavender.withValues(alpha: fillAlpha),
-            HakimiColors.starGold.withValues(alpha: fillAlpha),
+            theme.accentSecondary.withValues(alpha: fillAlpha),
+            theme.accentSoft.withValues(alpha: fillAlpha),
+            theme.accentTertiary.withValues(alpha: fillAlpha),
           ],
         ).createShader(Rect.fromCircle(center: center, radius: radius));
       canvas.drawPath(starPath, fillPaint);
@@ -2139,8 +2169,8 @@ class _HollowFourPointStarPainter extends CustomPainter {
       ..strokeWidth = 1.35
       ..strokeJoin = StrokeJoin.round
       ..color = Color.lerp(
-        HakimiColors.softLavender.withValues(alpha: 0.85),
-        HakimiColors.starGold,
+        theme.accentSoft.withValues(alpha: 0.85),
+        theme.accentTertiary,
         progress,
       )!;
     canvas.drawPath(starPath, strokePaint);
@@ -2148,7 +2178,8 @@ class _HollowFourPointStarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _HollowFourPointStarPainter oldDelegate) {
-    return oldDelegate.progress != progress;
+    return oldDelegate.progress != progress ||
+        oldDelegate.theme.id != theme.id;
   }
 }
 
@@ -2159,14 +2190,15 @@ class _PlanArchivedUndoBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       key: const Key('home_plan_undo_banner'),
       padding: const EdgeInsets.fromLTRB(14, 9, 8, 9),
       decoration: BoxDecoration(
-        color: HakimiColors.surfaceElevated.withValues(alpha: 0.94),
+        color: theme.surfaceElevated.withValues(alpha: 0.94),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: HakimiColors.borderHighlight,
+          color: theme.borderHighlight,
           width: 1,
         ),
         boxShadow: [
@@ -2182,11 +2214,11 @@ class _PlanArchivedUndoBanner extends StatelessWidget {
         children: [
           const GeminiStarEmblem(size: 15, glowIntensity: 0.85),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
               '目标已封存',
               style: TextStyle(
-                color: HakimiColors.textPrimary,
+                color: theme.textPrimary,
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
               ),
@@ -2196,7 +2228,7 @@ class _PlanArchivedUndoBanner extends StatelessWidget {
             key: const Key('home_plan_undo_btn'),
             onPressed: onUndo,
             style: TextButton.styleFrom(
-              foregroundColor: HakimiColors.softLavender,
+              foregroundColor: theme.accentSoft,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2257,6 +2289,7 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final viewInsets = MediaQuery.viewInsetsOf(context);
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
 
@@ -2264,10 +2297,10 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
       padding: EdgeInsets.only(bottom: viewInsets.bottom),
       child: Container(
         decoration: BoxDecoration(
-          color: HakimiColors.bgDeep.withValues(alpha: 0.98),
+          color: theme.bgDeep.withValues(alpha: 0.98),
           borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-          border: const Border(
-            top: BorderSide(color: HakimiColors.borderHighlight, width: 1),
+          border: Border(
+            top: BorderSide(color: theme.borderHighlight, width: 1),
           ),
           boxShadow: [
             BoxShadow(
@@ -2287,7 +2320,7 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                 width: 36,
                 height: 4,
                 decoration: BoxDecoration(
-                  color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                  color: theme.textMuted.withValues(alpha: 0.45),
                   borderRadius: BorderRadius.circular(99),
                 ),
               ),
@@ -2299,8 +2332,8 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                 const SizedBox(width: 8),
                 Text(
                   widget.hasExistingPlan ? '编辑短期目标' : '写下此刻的短期目标',
-                  style: const TextStyle(
-                    color: HakimiColors.textPrimary,
+                  style: TextStyle(
+                    color: theme.textPrimary,
                     fontSize: 15.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -2309,9 +2342,9 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(null),
                   visualDensity: VisualDensity.compact,
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.close_rounded,
-                    color: HakimiColors.textSecondary,
+                    color: theme.textSecondary,
                     size: 20,
                   ),
                   tooltip: '关闭',
@@ -2328,43 +2361,39 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
               maxLines: 2,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
-              style: const TextStyle(
-                color: HakimiColors.textPrimary,
+              style: TextStyle(
+                color: theme.textPrimary,
                 fontSize: 15,
                 height: 1.4,
               ),
               decoration: InputDecoration(
                 hintText: '例如：本周攻克四级高频 200 词',
-                hintStyle: const TextStyle(
-                  color: HakimiColors.textMuted,
+                hintStyle: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 14,
                 ),
-                counterStyle: const TextStyle(
-                  color: HakimiColors.textMuted,
+                counterStyle: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 11,
                 ),
                 filled: true,
-                fillColor: HakimiColors.surfaceCard,
+                fillColor: theme.surfaceCard,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 15,
                   vertical: 13,
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: const BorderSide(
-                    color: HakimiColors.borderSubtle,
-                  ),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: const BorderSide(
-                    color: HakimiColors.borderSubtle,
-                  ),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
-                  borderSide: const BorderSide(
-                    color: HakimiColors.primaryPurple,
+                  borderSide: BorderSide(
+                    color: theme.accentPrimary,
                     width: 1.2,
                   ),
                 ),
@@ -2378,7 +2407,7 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                     key: const Key('plan_editor_clear_btn'),
                     onPressed: () => Navigator.of(context).pop(''),
                     style: TextButton.styleFrom(
-                      foregroundColor: HakimiColors.textMuted,
+                      foregroundColor: theme.textMuted,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 10,
@@ -2393,7 +2422,7 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(null),
                   style: TextButton.styleFrom(
-                    foregroundColor: HakimiColors.textSecondary,
+                    foregroundColor: theme.textSecondary,
                   ),
                   child: const Text('取消'),
                 ),
@@ -2402,8 +2431,8 @@ class _PlanEditorBottomSheetState extends State<_PlanEditorBottomSheet> {
                   key: const Key('plan_editor_save_btn'),
                   onPressed: _submit,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 18,
                       vertical: 10,

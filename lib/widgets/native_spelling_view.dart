@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -204,22 +205,15 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
       _evaluation = evaluation;
     });
 
-    final resolved = resolveWordPhonetic(widget.entry, widget.accent);
     switch (evaluation.result) {
       case SpellingResult.exactMatch:
         AppHaptics.lightImpact();
-        widget.onSpeak?.call(
-          widget.entry.word,
-          language: resolved.displayAccent.ttsLanguage,
-        );
+        _speakWord(widget.entry.word, widget.accent);
         _advanceTimer?.cancel();
         _advanceTimer = Timer(widget.exactAdvanceDelay, _emitFinishedOnce);
       case SpellingResult.tolerantMatch:
         AppHaptics.selectionClick();
-        widget.onSpeak?.call(
-          widget.entry.word,
-          language: resolved.displayAccent.ttsLanguage,
-        );
+        _speakWord(widget.entry.word, widget.accent);
       case SpellingResult.mismatch:
         AppHaptics.mediumImpact();
         _advanceTimer?.cancel();
@@ -234,22 +228,27 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
     widget.onFinishedFeedback(_submittedInput, _evaluation!);
   }
 
+  void _speakWord(String word, PronunciationAccent accent) {
+    if (widget.onSpeak != null) {
+      unawaited(widget.onSpeak!(word, language: accent.ttsLanguage));
+    } else {
+      unawaited(
+        AudioManager.instance.playWordAudio(
+          word,
+          isUs: accent == PronunciationAccent.us,
+        ),
+      );
+    }
+  }
+
   void _handleToggleAccentAndSpeak() {
     final nextAccent = widget.accent.toggled;
     widget.onAccentChanged?.call(nextAccent);
-    final resolved = resolveWordPhonetic(widget.entry, nextAccent);
-    widget.onSpeak?.call(
-      widget.entry.word,
-      language: resolved.displayAccent.ttsLanguage,
-    );
+    _speakWord(widget.entry.word, nextAccent);
   }
 
   void _handleSpeakCurrent() {
-    final resolved = resolveWordPhonetic(widget.entry, widget.accent);
-    widget.onSpeak?.call(
-      widget.entry.word,
-      language: resolved.displayAccent.ttsLanguage,
-    );
+    _speakWord(widget.entry.word, widget.accent);
   }
 
   String _tolerantKindCaption(SpellingErrorKind kind) {
@@ -264,6 +263,7 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final resolved = resolveWordPhonetic(widget.entry, widget.accent);
     final evaluation = _evaluation;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -294,10 +294,10 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
                   onSpeak: _handleSpeakCurrent,
                 ),
                 const SizedBox(height: 36),
-                _buildInteractiveSlotArea(evaluation),
+                _buildInteractiveSlotArea(evaluation, theme),
                 if (evaluation != null) ...[
                   const SizedBox(height: 24),
-                  _buildFeedbackArea(evaluation),
+                  _buildFeedbackArea(evaluation, theme),
                 ],
               ],
             ),
@@ -308,13 +308,17 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           child: _buildBottomControls(
             evaluation: evaluation,
             hasInput: hasInput,
+            theme: theme,
           ),
         ),
       ],
     );
   }
 
-  Widget _buildInteractiveSlotArea(SpellingEvaluation? evaluation) {
+  Widget _buildInteractiveSlotArea(
+    SpellingEvaluation? evaluation,
+    AppThemePack theme,
+  ) {
     return GestureDetector(
       key: const Key('spelling_slots_tap_area'),
       onTap: _requestKeyboardFocus,
@@ -357,30 +361,30 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: _buildSlotWrap(evaluation),
+            child: _buildSlotWrap(evaluation, theme),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSlotWrap(SpellingEvaluation? evaluation) {
+  Widget _buildSlotWrap(SpellingEvaluation? evaluation, AppThemePack theme) {
     final letters = _enteredLetters;
     final slotWidgets = <Widget>[];
     var editableCursor = 0;
 
     final Color activeLineColor = switch (evaluation?.result) {
-      SpellingResult.exactMatch => HakimiColors.successMint,
-      SpellingResult.tolerantMatch => HakimiColors.warmAmber,
+      SpellingResult.exactMatch => theme.successColor,
+      SpellingResult.tolerantMatch => theme.warningColor,
       SpellingResult.mismatch => studyErrorCoral,
-      null => HakimiColors.softLavender.withValues(alpha: 0.78),
+      null => theme.accentSoft.withValues(alpha: 0.78),
     };
 
     final Color letterColor = switch (evaluation?.result) {
-      SpellingResult.exactMatch => HakimiColors.successMint,
-      SpellingResult.tolerantMatch => HakimiColors.warmAmber,
+      SpellingResult.exactMatch => theme.successColor,
+      SpellingResult.tolerantMatch => theme.warningColor,
       SpellingResult.mismatch => studyErrorCoral,
-      null => HakimiColors.textPrimary,
+      null => theme.textPrimary,
     };
 
     for (final slot in _puzzle.slots) {
@@ -395,8 +399,8 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
               child: Center(
                 child: Text(
                   isSpace ? ' ' : slot.expectedChar,
-                  style: const TextStyle(
-                    color: HakimiColors.textSecondary,
+                  style: TextStyle(
+                    color: theme.textSecondary,
                     fontSize: 24,
                     fontWeight: FontWeight.w600,
                   ),
@@ -426,7 +430,7 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
                 color: hasLetter
                     ? activeLineColor
                     : (isCurrentCursor
-                        ? HakimiColors.primaryPurple
+                        ? theme.accentPrimary
                         : Colors.white.withValues(alpha: 0.24)),
                 width: hasLetter || isCurrentCursor ? 2.4 : 1.5,
               ),
@@ -454,25 +458,25 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
     );
   }
 
-  Widget _buildFeedbackArea(SpellingEvaluation evaluation) {
+  Widget _buildFeedbackArea(SpellingEvaluation evaluation, AppThemePack theme) {
     if (evaluation.isExact) {
       return GestureDetector(
         key: const Key('spelling_exact_banner'),
         onTap: _emitFinishedOnce,
         behavior: HitTestBehavior.opaque,
-        child: const Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               Icons.check_circle_rounded,
               size: 19,
-              color: HakimiColors.successMint,
+              color: theme.successColor,
             ),
-            SizedBox(width: 7),
+            const SizedBox(width: 7),
             Text(
               '拼写正确',
               style: TextStyle(
-                color: HakimiColors.successMint,
+                color: theme.successColor,
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
               ),
@@ -500,14 +504,12 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           TextSpan(
             text: ch,
             style: TextStyle(
-              color: highlighted
-                  ? HakimiColors.warmAmber
-                  : HakimiColors.textPrimary,
+              color: highlighted ? theme.warningColor : theme.textPrimary,
               fontSize: 23,
               fontWeight: highlighted ? FontWeight.w800 : FontWeight.w600,
               decoration:
                   highlighted ? TextDecoration.underline : TextDecoration.none,
-              decorationColor: HakimiColors.warmAmber,
+              decorationColor: theme.warningColor,
               decorationThickness: 2.2,
             ),
           ),
@@ -521,16 +523,16 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
+              Icon(
                 Icons.auto_fix_high_rounded,
                 size: 17,
-                color: HakimiColors.warmAmber,
+                color: theme.warningColor,
               ),
               const SizedBox(width: 6),
               Text(
                 '差一点点 · 正确拼写',
                 style: TextStyle(
-                  color: HakimiColors.warmAmber.withValues(alpha: 0.95),
+                  color: theme.warningColor.withValues(alpha: 0.95),
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                 ),
@@ -545,8 +547,8 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           const SizedBox(height: 8),
           Text(
             _tolerantKindCaption(evaluation.errorKind),
-            style: const TextStyle(
-              color: HakimiColors.textSecondary,
+            style: TextStyle(
+              color: theme.textSecondary,
               fontSize: 13,
             ),
           ),
@@ -579,14 +581,15 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
   Widget _buildBottomControls({
     required SpellingEvaluation? evaluation,
     required bool hasInput,
+    required AppThemePack theme,
   }) {
     if (evaluation != null && evaluation.isTolerant) {
       return FilledButton(
         key: const Key('spelling_tolerant_continue_btn'),
         onPressed: _emitFinishedOnce,
         style: FilledButton.styleFrom(
-          backgroundColor: HakimiColors.warmAmber,
-          foregroundColor: const Color(0xFF1A1305),
+          backgroundColor: theme.warningColor,
+          foregroundColor: theme.onAccentTertiary,
           padding: const EdgeInsets.symmetric(vertical: 15),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -617,7 +620,7 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
               key: const Key('spelling_hint_btn'),
               onPressed: _handleHintFirstLetter,
               style: TextButton.styleFrom(
-                foregroundColor: HakimiColors.textSecondary,
+                foregroundColor: theme.textSecondary,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               ),
               icon: const Icon(Icons.lightbulb_outline_rounded, size: 17),
@@ -646,11 +649,10 @@ class _NativeSpellingViewState extends State<NativeSpellingView> {
           key: const Key('spelling_submit_btn'),
           onPressed: hasInput ? _handleSubmit : null,
           style: FilledButton.styleFrom(
-            backgroundColor: HakimiColors.primaryPurple,
-            disabledBackgroundColor:
-                HakimiColors.surfaceCard.withValues(alpha: 0.65),
-            foregroundColor: const Color(0xFF120C29),
-            disabledForegroundColor: HakimiColors.textMuted,
+            backgroundColor: theme.accentPrimary,
+            disabledBackgroundColor: theme.surfaceCard.withValues(alpha: 0.65),
+            foregroundColor: theme.onAccentPrimary,
+            disabledForegroundColor: theme.textMuted,
             padding: const EdgeInsets.symmetric(vertical: 15),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),

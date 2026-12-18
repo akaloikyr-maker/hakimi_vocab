@@ -4,8 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
-import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -98,7 +98,10 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
     if (widget.onSpeak != null) {
       await widget.onSpeak!(text, language: language);
     } else {
-      await TtsService.instance.speak(text, language: language);
+      await AudioManager.instance.playWordAudio(
+        text,
+        isUs: AudioManager.isUsFromLanguage(language),
+      );
     }
   }
 
@@ -198,6 +201,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final isShowingSummary =
         _detailWord == null && _displayedItem == null && _engine.isFinished;
     final activeWord = _detailWord ?? _displayedItem?.word;
@@ -206,7 +210,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
 
     return Scaffold(
       key: const Key('spelling_practice_screen'),
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       resizeToAvoidBottomInset: true,
       body: StarryNightBackground(
         isCheckedIn: true,
@@ -233,7 +237,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                         ? () => _handleToggleStar(activeWord)
                         : null,
                   ),
-                  Expanded(child: _buildBody()),
+                  Expanded(child: _buildBody(theme)),
                 ],
               ),
             ),
@@ -243,14 +247,14 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppThemePack theme) {
     if (_detailWord != null) {
-      return _buildDetailView(_detailWord!);
+      return _buildDetailView(_detailWord!, theme);
     }
 
     if (_engine.totalInitialWords == 0 ||
         (_displayedItem == null && _engine.isFinished)) {
-      return _buildCompletedView();
+      return _buildCompletedView(theme);
     }
 
     final item = _displayedItem!;
@@ -270,7 +274,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
     );
   }
 
-  Widget _buildDetailView(WordEntry word) {
+  Widget _buildDetailView(WordEntry word, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -311,8 +315,8 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
             key: const Key('spelling_detail_next_btn'),
             onPressed: _handleDismissDetail,
             style: FilledButton.styleFrom(
-              backgroundColor: HakimiColors.primaryPurple,
-              foregroundColor: const Color(0xFF120C29),
+              backgroundColor: theme.accentPrimary,
+              foregroundColor: theme.onAccentPrimary,
               padding: const EdgeInsets.symmetric(vertical: 15),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
@@ -331,7 +335,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
     );
   }
 
-  Widget _buildCompletedView() {
+  Widget _buildCompletedView(AppThemePack theme) {
     return Center(
       child: SingleChildScrollView(
         key: const Key('spelling_completed_view'),
@@ -350,21 +354,21 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                 ),
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 '本轮拼写已全部通关',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: HakimiColors.textPrimary,
+                  color: theme.textPrimary,
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                '每一个字母都稳稳敲进星轨里啦！',
+              Text(
+                theme.spellingCompletedSubtitle,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: HakimiColors.textSecondary,
+                  color: theme.textSecondary,
                   fontSize: 13.5,
                   height: 1.5,
                 ),
@@ -376,7 +380,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                   vertical: 18,
                 ),
                 decoration: BoxDecoration(
-                  color: HakimiColors.surfaceCard.withValues(alpha: 0.72),
+                  color: theme.surfaceCard.withValues(alpha: 0.72),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: 0.06),
@@ -389,7 +393,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                       child: _SpellingStatColumn(
                         label: '全部拼通',
                         value: '${_engine.passedWordCount}',
-                        accent: HakimiColors.successMint,
+                        accent: theme.successColor,
                       ),
                     ),
                     Container(
@@ -401,7 +405,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                       child: _SpellingStatColumn(
                         label: '精准全对',
                         value: '${_engine.exactMatchCount}',
-                        accent: HakimiColors.softLavender,
+                        accent: theme.accentSoft,
                       ),
                     ),
                     Container(
@@ -413,7 +417,7 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                       child: _SpellingStatColumn(
                         label: '容错通过',
                         value: '${_engine.tolerantMatchCount}',
-                        accent: HakimiColors.warmAmber,
+                        accent: theme.warningColor,
                       ),
                     ),
                   ],
@@ -424,8 +428,8 @@ class _SpellingPracticeScreenState extends State<SpellingPracticeScreen> {
                 key: const Key('spelling_finish_back_btn'),
                 onPressed: () => Navigator.of(context).pop(),
                 style: FilledButton.styleFrom(
-                  backgroundColor: HakimiColors.primaryPurple,
-                  foregroundColor: const Color(0xFF120C29),
+                  backgroundColor: theme.accentPrimary,
+                  foregroundColor: theme.onAccentPrimary,
                   padding: const EdgeInsets.symmetric(vertical: 15),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
@@ -460,6 +464,7 @@ class _SpellingStatColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -475,8 +480,8 @@ class _SpellingStatColumn extends StatelessWidget {
         const SizedBox(height: 6),
         Text(
           label,
-          style: const TextStyle(
-            color: HakimiColors.textMuted,
+          style: TextStyle(
+            color: theme.textMuted,
             fontSize: 12,
           ),
         ),

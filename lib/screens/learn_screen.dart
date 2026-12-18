@@ -5,12 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
-import '../services/tts_service.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
 import '../widgets/session_summary_view.dart';
+import '../widgets/sleeping_cat_widget.dart';
 import '../widgets/study_session_components.dart';
 import '../widgets/word_detail_content.dart';
 import 'review_screen.dart';
@@ -68,6 +69,7 @@ class _LearnScreenState extends State<LearnScreen> {
   int _streakDays = 0;
 
   PronunciationAccent _accent = UserPreferences.defaultPronunciationAccent;
+  bool _showCatTree = UserPreferences.defaultShowCatTree;
   final Set<int> _starredWordIds = <int>{};
   final Set<int> _persistedCompletedWordIds = <int>{};
   bool _togglingStar = false;
@@ -107,9 +109,11 @@ class _LearnScreenState extends State<LearnScreen> {
       final results = await Future.wait<Object?>([
         widget.repository.loadHomeDashboard(),
         widget.repository.getPronunciationAccent(),
+        widget.repository.getShowCatTree(),
       ]);
       final dashboard = results[0] as HomeDashboardData;
       final accent = results[1] as PronunciationAccent;
+      final showCatTree = results[2] as bool;
 
       final targetGoal = overrideGoal ?? dashboard.dailyNewGoal;
       final batch = await widget.repository.fetchTodayLearnQueue(
@@ -138,6 +142,7 @@ class _LearnScreenState extends State<LearnScreen> {
         _dueReviewCount = dashboard.effectiveDueReviewCount;
         _streakDays = dashboard.checkedInStreak;
         _accent = accent;
+        _showCatTree = showCatTree;
         _starredWordIds
           ..clear()
           ..addAll(starred);
@@ -206,7 +211,10 @@ class _LearnScreenState extends State<LearnScreen> {
     if (widget.onSpeak != null) {
       await widget.onSpeak!(text, language: language);
     } else {
-      await TtsService.instance.speak(text, language: language);
+      await AudioManager.instance.playWordAudio(
+        text,
+        isUs: AudioManager.isUsFromLanguage(language),
+      );
     }
   }
 
@@ -226,10 +234,9 @@ class _LearnScreenState extends State<LearnScreen> {
   Future<void> _handleToggleAccentAndSpeak(WordEntry word) async {
     final nextAccent = _accent.toggled;
     await _handleAccentChanged(nextAccent);
-    final resolved = resolveWordPhonetic(word, nextAccent);
     await _handleSpeak(
       word.word,
-      language: resolved.displayAccent.ttsLanguage,
+      language: nextAccent.ttsLanguage,
     );
   }
 
@@ -536,6 +543,7 @@ class _LearnScreenState extends State<LearnScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final engine = _engine;
     final hasSession = engine != null && engine.totalInitialWords > 0;
     final isShowingSummary = hasSession && engine.isFinished;
@@ -550,7 +558,7 @@ class _LearnScreenState extends State<LearnScreen> {
 
     return Scaffold(
       key: const Key('learn_screen'),
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       body: StarryNightBackground(
         isCheckedIn: true,
         child: SafeArea(
@@ -584,7 +592,7 @@ class _LearnScreenState extends State<LearnScreen> {
                     showSlashButton: showSlash,
                     onSlash: _handleSlashCurrent,
                   ),
-                  Expanded(child: _buildBody()),
+                  Expanded(child: _buildBody(theme)),
                 ],
               ),
             ),
@@ -594,12 +602,12 @@ class _LearnScreenState extends State<LearnScreen> {
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody(AppThemePack theme) {
     if (_loading) {
-      return const Center(
+      return Center(
         child: CircularProgressIndicator(
           strokeWidth: 2.2,
-          color: HakimiColors.primaryPurple,
+          color: theme.accentPrimary,
         ),
       );
     }
@@ -613,8 +621,8 @@ class _LearnScreenState extends State<LearnScreen> {
             children: [
               Text(
                 _errorMessage!,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 14,
                 ),
               ),
@@ -631,11 +639,11 @@ class _LearnScreenState extends State<LearnScreen> {
 
     final engine = _engine;
     if (engine == null || engine.totalInitialWords == 0) {
-      return _buildEmptyQueueView();
+      return _buildEmptyQueueView(theme);
     }
 
     if (engine.showingDetail && engine.activeDetail != null) {
-      return _buildDetailState(engine.activeDetail!);
+      return _buildDetailState(engine.activeDetail!, theme);
     }
 
     if (engine.isFinished) {
@@ -656,17 +664,26 @@ class _LearnScreenState extends State<LearnScreen> {
 
     final currentItem = engine.currentItem!;
     return switch (currentItem.stage) {
-      LearnStage.stage1 => _buildStage1(currentItem),
-      LearnStage.stage2 => _buildStage2(currentItem),
-      LearnStage.stage3 => _buildStage3(currentItem),
+      LearnStage.stage1 => _buildStage1(currentItem, theme),
+      LearnStage.stage2 => _buildStage2(currentItem, theme),
+      LearnStage.stage3 => _buildStage3(currentItem, theme),
     };
   }
 
   /// Shared top-left aligned headword + right-side 3 vertical dots + single
   /// switchable preferred phonetic row across all 3 Learn stages.
-  Widget _buildWordHeader(LearnQueueItem item, {required Key wordKey}) {
+  Widget _buildWordHeader(
+    LearnQueueItem item,
+    AppThemePack theme, {
+    required Key wordKey,
+    bool compactForCatTree = false,
+  }) {
     final word = item.word;
     final resolved = resolveWordPhonetic(word, _accent);
+    final headwordFontSize = resolveStudyHeadwordFontSize(
+      word.word,
+      compact: compactForCatTree,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -679,9 +696,14 @@ class _LearnScreenState extends State<LearnScreen> {
               child: Text(
                 word.word,
                 key: wordKey,
-                style: const TextStyle(
-                  color: HakimiColors.textPrimary,
-                  fontSize: 36,
+                softWrap: true,
+                maxLines: compactForCatTree ? 2 : null,
+                overflow: compactForCatTree
+                    ? TextOverflow.ellipsis
+                    : TextOverflow.visible,
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontSize: headwordFontSize,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.25,
                   height: 1.15,
@@ -704,7 +726,7 @@ class _LearnScreenState extends State<LearnScreen> {
           onToggleAccentAndSpeak: () => _handleToggleAccentAndSpeak(word),
           onSpeak: () => _handleSpeak(
             word.word,
-            language: resolved.displayAccent.ttsLanguage,
+            language: _accent.ttsLanguage,
           ),
         ),
       ],
@@ -712,8 +734,30 @@ class _LearnScreenState extends State<LearnScreen> {
   }
 
   /// Stage 1: EN word -> 4 spacious two-line dark CN option cards + bottom `看答案`.
-  Widget _buildStage1(LearnQueueItem item) {
+  Widget _buildStage1(LearnQueueItem item, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final headerColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildWordHeader(
+          item,
+          theme,
+          wordKey: const Key('learn_stage1_word'),
+          compactForCatTree: _showCatTree,
+        ),
+        const SizedBox(height: 18),
+        Text(
+          '先回想词义再选择，想不起来『看答案』',
+          key: const Key('learn_stage1_hint'),
+          style: TextStyle(
+            color: theme.textMuted.withValues(alpha: 0.92),
+            fontSize: 13.5,
+            height: 1.45,
+          ),
+        ),
+      ],
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -727,27 +771,21 @@ class _LearnScreenState extends State<LearnScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildWordHeader(
-                      item,
-                      wordKey: const Key('learn_stage1_word'),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      '先回想词义再选择，想不起来『看答案』',
-                      key: const Key('learn_stage1_hint'),
-                      style: TextStyle(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
-                        fontSize: 13.5,
-                        height: 1.45,
+                if (_showCatTree)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(child: headerColumn),
+                      const SizedBox(width: 10),
+                      const SleepingCatWidget(
+                        key: Key('learn_stage1_sleeping_cat'),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  )
+                else
+                  headerColumn,
                 Padding(
-                  padding: const EdgeInsets.only(top: 28),
+                  padding: EdgeInsets.only(top: _showCatTree ? 22 : 28),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
@@ -788,9 +826,8 @@ class _LearnScreenState extends State<LearnScreen> {
 
   /// Stage 2: English-only context sentence recall + circular `提示一下` TTS button
   /// + bottom `认识` / `不认识`.
-  Widget _buildStage2(LearnQueueItem item) {
+  Widget _buildStage2(LearnQueueItem item, AppThemePack theme) {
     final word = item.word;
-    final resolved = resolveWordPhonetic(word, _accent);
     final contextEn = _resolveStage2ContextEnglish(word);
     final highlightRegex = buildWordHighlightRegExp(
       word.word,
@@ -815,6 +852,7 @@ class _LearnScreenState extends State<LearnScreen> {
                   children: [
                     _buildWordHeader(
                       item,
+                      theme,
                       wordKey: const Key('learn_stage2_word'),
                     ),
                     const SizedBox(height: 20),
@@ -833,8 +871,7 @@ class _LearnScreenState extends State<LearnScreen> {
                           key: const Key('learn_stage2_context_card'),
                           padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
                           decoration: BoxDecoration(
-                            color: HakimiColors.surfaceCard
-                                .withValues(alpha: 0.72),
+                            color: theme.surfaceCard.withValues(alpha: 0.72),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
                               color: Colors.white.withValues(alpha: 0.06),
@@ -855,7 +892,7 @@ class _LearnScreenState extends State<LearnScreen> {
                             AppHaptics.selectionClick();
                             _handleSpeak(
                               word.word,
-                              language: resolved.displayAccent.ttsLanguage,
+                              language: _accent.ttsLanguage,
                             );
                           },
                         ),
@@ -869,7 +906,7 @@ class _LearnScreenState extends State<LearnScreen> {
                       child: StudyUnderlineActionButton(
                         key: const Key('learn_btn_know'),
                         label: '认识',
-                        indicatorColor: HakimiColors.successMint,
+                        indicatorColor: theme.successColor,
                         onTap: () => _handleRecallJudgment(recognized: true),
                       ),
                     ),
@@ -894,7 +931,7 @@ class _LearnScreenState extends State<LearnScreen> {
 
   /// Stage 3: Bare-word final recognition judgment with generous focus space
   /// and bottom `认识` / `不认识`.
-  Widget _buildStage3(LearnQueueItem item) {
+  Widget _buildStage3(LearnQueueItem item, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return LayoutBuilder(
@@ -914,6 +951,7 @@ class _LearnScreenState extends State<LearnScreen> {
                   children: [
                     _buildWordHeader(
                       item,
+                      theme,
                       wordKey: const Key('learn_stage3_word'),
                     ),
                     const SizedBox(height: 20),
@@ -932,7 +970,7 @@ class _LearnScreenState extends State<LearnScreen> {
                       key: const Key('learn_stage3_hint'),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: HakimiColors.textMuted.withValues(alpha: 0.92),
+                        color: theme.textMuted.withValues(alpha: 0.92),
                         fontSize: 13.5,
                         height: 1.45,
                       ),
@@ -944,7 +982,7 @@ class _LearnScreenState extends State<LearnScreen> {
                           child: StudyUnderlineActionButton(
                             key: const Key('learn_btn_know'),
                             label: '认识',
-                            indicatorColor: HakimiColors.successMint,
+                            indicatorColor: theme.successColor,
                             onTap: () =>
                                 _handleRecallJudgment(recognized: true),
                           ),
@@ -971,7 +1009,7 @@ class _LearnScreenState extends State<LearnScreen> {
     );
   }
 
-  Widget _buildDetailState(LearnDetailState detail) {
+  Widget _buildDetailState(LearnDetailState detail, AppThemePack theme) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final canUndo = _engine?.canUndoAsWrong ?? false;
 
@@ -1027,8 +1065,8 @@ class _LearnScreenState extends State<LearnScreen> {
                   key: const Key('learn_detail_next_btn'),
                   onPressed: _handleAdvanceFromDetail,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -1050,7 +1088,7 @@ class _LearnScreenState extends State<LearnScreen> {
     );
   }
 
-  Widget _buildEmptyQueueView() {
+  Widget _buildEmptyQueueView(AppThemePack theme) {
     final hasMoreInBook = _unlearnedInBook > 0 && _bookId.isNotEmpty;
     return Center(
       child: Padding(
@@ -1069,8 +1107,8 @@ class _LearnScreenState extends State<LearnScreen> {
                 hasMoreInBook ? '今日新词目标已完成' : '当前词书新词已学完',
                 key: const Key('learn_empty_title'),
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textPrimary,
+                style: TextStyle(
+                  color: theme.textPrimary,
                   fontSize: 21,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1081,8 +1119,8 @@ class _LearnScreenState extends State<LearnScreen> {
                     ? '当前词书还有 $_unlearnedInBook 个未学词，状态不错的话可以再加练一组。'
                     : '太棒了！可以前往复习巩固记忆，或到词书页切换下一本词书。',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: HakimiColors.textSecondary,
+                style: TextStyle(
+                  color: theme.textSecondary,
                   fontSize: 13.5,
                   height: 1.55,
                 ),
@@ -1093,8 +1131,8 @@ class _LearnScreenState extends State<LearnScreen> {
                   key: const Key('learn_extra_batch_btn'),
                   onPressed: _startExtraBatch,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     padding: const EdgeInsets.symmetric(vertical: 15),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -1114,9 +1152,9 @@ class _LearnScreenState extends State<LearnScreen> {
                 key: const Key('learn_empty_home_btn'),
                 onPressed: () => Navigator.of(context).pop(),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: HakimiColors.textPrimary,
+                  foregroundColor: theme.textPrimary,
                   side: BorderSide(
-                    color: HakimiColors.softLavender.withValues(alpha: 0.35),
+                    color: theme.accentSoft.withValues(alpha: 0.35),
                   ),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
@@ -1153,6 +1191,7 @@ class _VerticalStageDots extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final passedCount = (currentStep - 1).clamp(0, 3);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1166,7 +1205,7 @@ class _VerticalStageDots extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: isGreen
-                ? HakimiColors.successMint
+                ? theme.successColor
                 : Colors.white.withValues(alpha: 0.22),
           ),
         );
@@ -1186,12 +1225,13 @@ class _Stage2HintBulbButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
-        splashColor: HakimiColors.starGold.withValues(alpha: 0.18),
+        splashColor: theme.accentTertiary.withValues(alpha: 0.18),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Column(
@@ -1202,23 +1242,23 @@ class _Stage2HintBulbButton extends StatelessWidget {
                 height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: HakimiColors.surfaceElevated.withValues(alpha: 0.85),
+                  color: theme.surfaceElevated.withValues(alpha: 0.85),
                   border: Border.all(
-                    color: HakimiColors.starGold.withValues(alpha: 0.28),
+                    color: theme.accentTertiary.withValues(alpha: 0.28),
                     width: 1.0,
                   ),
                 ),
-                child: const Icon(
+                child: Icon(
                   Icons.lightbulb_outline_rounded,
                   size: 22,
-                  color: HakimiColors.starGold,
+                  color: theme.accentTertiary,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 '提示一下',
                 style: TextStyle(
-                  color: HakimiColors.textSecondary,
+                  color: theme.textSecondary,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),

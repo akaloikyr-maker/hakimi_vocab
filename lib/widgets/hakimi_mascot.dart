@@ -40,18 +40,26 @@ class HakimiAvatarSlot extends StatelessWidget {
   final BoxFit fit;
   final Alignment alignment;
 
-  static String assetPathFor(HakimiSpriteVariant variant) => switch (variant) {
-        HakimiSpriteVariant.idle => idleAssetPath,
-        HakimiSpriteVariant.edgePeek => edgePeekAssetPath,
-        HakimiSpriteVariant.boxPeek => boxPeekAssetPath,
-        HakimiSpriteVariant.boxStar => boxStarAssetPath,
-        HakimiSpriteVariant.boxCheer => boxCheerAssetPath,
-      };
+  static String assetPathFor(
+    HakimiSpriteVariant variant, {
+    AppThemePack? theme,
+  }) {
+    final pack = theme ?? AppThemePacks.geminiStarry;
+    return switch (variant) {
+      HakimiSpriteVariant.idle => pack.mascotIdlePath,
+      HakimiSpriteVariant.edgePeek => pack.mascotEdgePeekPath,
+      HakimiSpriteVariant.boxPeek => pack.mascotBoxPeekPath,
+      HakimiSpriteVariant.boxStar => pack.mascotBoxStarPath,
+      HakimiSpriteVariant.boxCheer => pack.mascotBoxCheerPath,
+    };
+  }
 
   String get assetPath => assetPathFor(variant);
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
+    final resolvedPath = assetPathFor(variant, theme: theme);
     final resolvedWidth = width ?? size;
     final resolvedHeight = height ?? size;
     final fallbackSize = math.min(resolvedWidth, resolvedHeight);
@@ -60,7 +68,7 @@ class HakimiAvatarSlot extends StatelessWidget {
       width: resolvedWidth,
       height: resolvedHeight,
       child: Image.asset(
-        assetPath,
+        resolvedPath,
         width: resolvedWidth,
         height: resolvedHeight,
         fit: fit,
@@ -91,6 +99,7 @@ class _MinimalCatEarStarBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return SizedBox(
       width: size,
       height: size,
@@ -99,7 +108,10 @@ class _MinimalCatEarStarBadge extends StatelessWidget {
         children: [
           CustomPaint(
             size: Size.square(size),
-            painter: _CatEarEmblemPainter(holdingStar: holdingStar),
+            painter: _CatEarEmblemPainter(
+              holdingStar: holdingStar,
+              theme: theme,
+            ),
           ),
           Padding(
             padding: EdgeInsets.only(top: size * 0.08),
@@ -115,9 +127,13 @@ class _MinimalCatEarStarBadge extends StatelessWidget {
 }
 
 class _CatEarEmblemPainter extends CustomPainter {
-  const _CatEarEmblemPainter({required this.holdingStar});
+  const _CatEarEmblemPainter({
+    required this.holdingStar,
+    required this.theme,
+  });
 
   final bool holdingStar;
+  final AppThemePack theme;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -129,7 +145,7 @@ class _CatEarEmblemPainter extends CustomPainter {
     final haloPaint = Paint()
       ..shader = RadialGradient(
         colors: [
-          (holdingStar ? HakimiColors.starCyan : HakimiColors.primaryPurple)
+          (holdingStar ? theme.accentSecondary : theme.accentPrimary)
               .withValues(alpha: 0.24),
           Colors.transparent,
         ],
@@ -137,19 +153,19 @@ class _CatEarEmblemPainter extends CustomPainter {
     canvas.drawCircle(center, radius * 1.4, haloPaint);
 
     final earFill = Paint()
-      ..shader = const LinearGradient(
+      ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [
-          Color(0xFF4C3585),
-          Color(0xFF1F1B3A),
+          theme.surfaceElevated,
+          theme.bgIndigo,
         ],
       ).createShader(Rect.fromLTWH(0, 0, w, h));
 
     final earStroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4
-      ..color = HakimiColors.softLavender.withValues(alpha: 0.55);
+      ..color = theme.accentSoft.withValues(alpha: 0.55);
 
     final leftEar = Path()
       ..moveTo(w * 0.20, h * 0.42)
@@ -169,7 +185,7 @@ class _CatEarEmblemPainter extends CustomPainter {
     canvas.drawPath(rightEar, earStroke);
 
     final innerEarPaint = Paint()
-      ..color = HakimiColors.primaryPurple.withValues(alpha: 0.35);
+      ..color = theme.accentPrimary.withValues(alpha: 0.35);
 
     final leftInner = Path()
       ..moveTo(w * 0.24, h * 0.36)
@@ -187,21 +203,19 @@ class _CatEarEmblemPainter extends CustomPainter {
     canvas.drawPath(rightInner, innerEarPaint);
 
     final bodyPaint = Paint()
-      ..shader = const LinearGradient(
+      ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          Color(0xFF281F4D),
-          Color(0xFF14172D),
+          theme.surfaceElevated,
+          theme.surfaceCard,
         ],
       ).createShader(Rect.fromCircle(center: center, radius: radius));
 
     final borderPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.6
-      ..color = (holdingStar
-              ? HakimiColors.starCyan
-              : HakimiColors.softLavender)
+      ..color = (holdingStar ? theme.accentSecondary : theme.accentSoft)
           .withValues(alpha: 0.65);
 
     canvas.drawCircle(center, radius, bodyPaint);
@@ -210,7 +224,8 @@ class _CatEarEmblemPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CatEarEmblemPainter oldDelegate) {
-    return oldDelegate.holdingStar != holdingStar;
+    return oldDelegate.holdingStar != holdingStar ||
+        oldDelegate.theme.id != theme.id;
   }
 }
 
@@ -322,6 +337,7 @@ class _HakimiMascotState extends State<HakimiMascot>
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -376,7 +392,7 @@ class _HakimiMascotState extends State<HakimiMascot>
             child: Stack(
               alignment: Alignment.bottomCenter,
               children: [
-                // Soft ambient purple aura behind the standing sprite.
+                // Soft ambient aura behind the standing sprite.
                 Container(
                   width: 82,
                   height: 82,
@@ -385,7 +401,7 @@ class _HakimiMascotState extends State<HakimiMascot>
                     shape: BoxShape.circle,
                     gradient: RadialGradient(
                       colors: [
-                        HakimiColors.primaryPurple.withValues(alpha: 0.22),
+                        theme.accentPrimary.withValues(alpha: 0.22),
                         Colors.transparent,
                       ],
                     ),
@@ -408,7 +424,7 @@ class _HakimiMascotState extends State<HakimiMascot>
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
               decoration: BoxDecoration(
-                color: HakimiColors.surfaceCard.withValues(alpha: 0.8),
+                color: theme.surfaceCard.withValues(alpha: 0.8),
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(8),
                   topRight: Radius.circular(18),
@@ -416,7 +432,7 @@ class _HakimiMascotState extends State<HakimiMascot>
                   bottomRight: Radius.circular(18),
                 ),
                 border: Border.all(
-                  color: HakimiColors.borderSubtle,
+                  color: theme.borderSubtle,
                   width: 1,
                 ),
               ),
@@ -427,10 +443,9 @@ class _HakimiMascotState extends State<HakimiMascot>
                   Row(
                     children: [
                       Text(
-                        '哈基米',
+                        theme.companionName,
                         style: TextStyle(
-                          color:
-                              HakimiColors.softLavender.withValues(alpha: 0.95),
+                          color: theme.accentSoft.withValues(alpha: 0.95),
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0.6,
@@ -443,16 +458,15 @@ class _HakimiMascotState extends State<HakimiMascot>
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: widget.isCheckedIn
-                              ? HakimiColors.starCyan
-                              : HakimiColors.primaryPurple
-                                  .withValues(alpha: 0.7),
+                              ? theme.accentSecondary
+                              : theme.accentPrimary.withValues(alpha: 0.7),
                         ),
                       ),
                       const Spacer(),
                       Text(
                         '轻触互动',
                         style: TextStyle(
-                          color: HakimiColors.textMuted.withValues(alpha: 0.85),
+                          color: theme.textMuted.withValues(alpha: 0.85),
                           fontSize: 10.5,
                         ),
                       ),
@@ -468,8 +482,8 @@ class _HakimiMascotState extends State<HakimiMascot>
                     child: Text(
                       _activeQuote,
                       key: ValueKey<String>(_activeQuote),
-                      style: const TextStyle(
-                        color: HakimiColors.textPrimary,
+                      style: TextStyle(
+                        color: theme.textPrimary,
                         fontSize: 13.5,
                         height: 1.48,
                       ),

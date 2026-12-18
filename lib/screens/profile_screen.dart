@@ -238,6 +238,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (!mounted) return;
       await _loadOverview(silent: true);
       if (!mounted) return;
+      final restoredThemeId = _overview?.themePackId;
+      if (restoredThemeId != null) {
+        AppThemeScope.controllerOf(context).selectById(restoredThemeId);
+      }
       widget.onGoalUpdated();
       _showSnack(
         '恢复成功：${summary.wordProgressCount} 个学习词条，${summary.dailyLogCount} 天打卡记录',
@@ -271,6 +275,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final data = await widget.repository.loadProfileOverview();
       AppHaptics.setEnabled(data.hapticEnabled);
       if (!mounted) return;
+      AppThemeScope.controllerOf(context).selectById(data.themePackId);
       setState(() {
         _overview = data;
         _loading = false;
@@ -338,6 +343,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         completedPlanCount: current.completedPlanCount,
         pronunciationAccent: accent,
         hapticEnabled: current.hapticEnabled,
+        themePackId: current.themePackId,
+        showCatTree: current.showCatTree,
       );
     });
     await widget.repository.updatePronunciationAccent(accent);
@@ -364,11 +371,77 @@ class _ProfileScreenState extends State<ProfileScreen> {
         completedPlanCount: current.completedPlanCount,
         pronunciationAccent: current.pronunciationAccent,
         hapticEnabled: enabled,
+        themePackId: current.themePackId,
+        showCatTree: current.showCatTree,
       );
     });
     await widget.repository.updateHapticEnabled(enabled);
     if (!mounted) return;
     await _loadOverview(silent: true);
+  }
+
+  Future<void> _handleToggleShowCatTree(bool show) async {
+    final current = _overview;
+    if (current == null || current.showCatTree == show) return;
+    AppHaptics.selectionClick();
+    setState(() {
+      _overview = ProfileOverviewData(
+        userStats: current.userStats,
+        metadata: current.metadata,
+        currentBook: current.currentBook,
+        currentBookProgress: current.currentBookProgress,
+        nickname: current.nickname,
+        dailyNewGoal: current.dailyNewGoal,
+        dailyReviewCap: current.dailyReviewCap,
+        completedPlanCount: current.completedPlanCount,
+        pronunciationAccent: current.pronunciationAccent,
+        hapticEnabled: current.hapticEnabled,
+        themePackId: current.themePackId,
+        showCatTree: show,
+      );
+    });
+    await widget.repository.updateShowCatTree(show);
+    if (!mounted) return;
+    await _loadOverview(silent: true);
+  }
+
+  Future<void> _handleSelectThemePack(AppThemePack pack) async {
+    AppHaptics.selectionClick();
+    AppThemeScope.controllerOf(context).selectPack(pack);
+    final current = _overview;
+    if (current != null && current.themePackId != pack.id) {
+      setState(() {
+        _overview = ProfileOverviewData(
+          userStats: current.userStats,
+          metadata: current.metadata,
+          currentBook: current.currentBook,
+          currentBookProgress: current.currentBookProgress,
+          nickname: current.nickname,
+          dailyNewGoal: current.dailyNewGoal,
+          dailyReviewCap: current.dailyReviewCap,
+          completedPlanCount: current.completedPlanCount,
+          pronunciationAccent: current.pronunciationAccent,
+          hapticEnabled: current.hapticEnabled,
+          themePackId: pack.id,
+          showCatTree: current.showCatTree,
+        );
+      });
+    }
+    await widget.repository.updateThemePackId(pack.id);
+    if (!mounted) return;
+    await _loadOverview(silent: true);
+  }
+
+  Future<void> _openThemePackSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.68),
+      builder: (_) => _ThemePackPickerSheet(
+        onSelectPack: _handleSelectThemePack,
+      ),
+    );
   }
 
   Future<void> _handleClearUserData() async {
@@ -420,11 +493,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     if (_loading) {
-      return const Center(
+      return Center(
         child: CircularProgressIndicator(
           strokeWidth: 2.2,
-          color: HakimiColors.primaryPurple,
+          color: theme.accentPrimary,
         ),
       );
     }
@@ -457,10 +531,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
+              Text(
                 '我的星穹档案',
                 style: TextStyle(
-                  color: HakimiColors.textPrimary,
+                  color: theme.textPrimary,
                   fontSize: 21,
                   fontWeight: FontWeight.w700,
                 ),
@@ -492,8 +566,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   key: const Key('profile_nickname_text'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: HakimiColors.textPrimary,
+                                  style: TextStyle(
+                                    color: theme.textPrimary,
                                     fontSize: 16,
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -512,19 +586,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     child: Container(
                                       padding: const EdgeInsets.all(5),
                                       decoration: BoxDecoration(
-                                        color: HakimiColors.primaryPurple
+                                        color: theme.accentPrimary
                                             .withValues(alpha: 0.14),
                                         shape: BoxShape.circle,
                                         border: Border.all(
-                                          color: HakimiColors.softLavender
+                                          color: theme.accentSoft
                                               .withValues(alpha: 0.28),
                                           width: 0.8,
                                         ),
                                       ),
-                                      child: const Icon(
+                                      child: Icon(
                                         Icons.edit_rounded,
                                         size: 13,
-                                        color: HakimiColors.softLavender,
+                                        color: theme.accentSoft,
                                       ),
                                     ),
                                   ),
@@ -539,8 +613,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 : '离线词库已就绪',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: HakimiColors.textSecondary,
+                            style: TextStyle(
+                              color: theme.textSecondary,
                               fontSize: 12.5,
                             ),
                           ),
@@ -558,8 +632,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             const SizedBox(width: 5),
                             Text(
                               '${stats.checkedInStreak} 天',
-                              style: const TextStyle(
-                                color: HakimiColors.starGold,
+                              style: TextStyle(
+                                color: theme.accentTertiary,
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -567,10 +641,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ],
                         ),
                         const SizedBox(height: 2),
-                        const Text(
+                        Text(
                           '连续打卡',
                           style: TextStyle(
-                            color: HakimiColors.textMuted,
+                            color: theme.textMuted,
                             fontSize: 11,
                           ),
                         ),
@@ -593,25 +667,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     label: '累计打卡',
                     value: '${stats.totalCheckedInDays}',
                     suffix: '天',
-                    accent: HakimiColors.starGold,
+                    accent: theme.accentTertiary,
                   ),
                   _ProfileStatCard(
                     label: '累计已掌握',
                     value: '${stats.totalCompletedCount}',
                     suffix: '词',
-                    accent: HakimiColors.successMint,
+                    accent: theme.successColor,
                   ),
                   _ProfileStatCard(
                     label: '正在学习',
                     value: '${stats.learningCount}',
                     suffix: '词',
-                    accent: HakimiColors.starCyan,
+                    accent: theme.accentSecondary,
                   ),
                   _ProfileStatCard(
                     label: '生词本收藏',
                     value: '${stats.notebookCount}',
                     suffix: '词',
-                    accent: HakimiColors.softLavender,
+                    accent: theme.accentSoft,
                   ),
                 ],
               ),
@@ -633,11 +707,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       height: 42,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color:
-                            HakimiColors.primaryPurple.withValues(alpha: 0.14),
+                        color: theme.accentPrimary.withValues(alpha: 0.14),
                         border: Border.all(
-                          color:
-                              HakimiColors.softLavender.withValues(alpha: 0.34),
+                          color: theme.accentSoft.withValues(alpha: 0.34),
                         ),
                       ),
                       child: const Center(
@@ -645,23 +717,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                     const SizedBox(width: 14),
-                    const Expanded(
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             '星光足迹 · 已完成 Plan',
                             style: TextStyle(
-                              color: HakimiColors.textPrimary,
+                              color: theme.textPrimary,
                               fontSize: 14.5,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          SizedBox(height: 4),
+                          const SizedBox(height: 4),
                           Text(
                             '回顾每一次专注兑现的短期目标',
                             style: TextStyle(
-                              color: HakimiColors.textMuted,
+                              color: theme.textMuted,
                               fontSize: 12,
                             ),
                           ),
@@ -676,19 +748,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color:
-                            HakimiColors.primaryPurple.withValues(alpha: 0.18),
+                        color: theme.accentPrimary.withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(99),
                         border: Border.all(
-                          color:
-                              HakimiColors.softLavender.withValues(alpha: 0.38),
+                          color: theme.accentSoft.withValues(alpha: 0.38),
                           width: 0.9,
                         ),
                       ),
                       child: Text(
                         '累计 ${data.completedPlanCount} 项',
-                        style: const TextStyle(
-                          color: HakimiColors.softLavender,
+                        style: TextStyle(
+                          color: theme.accentSoft,
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -698,7 +768,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Icon(
                       Icons.arrow_forward_ios_rounded,
                       size: 13,
-                      color: HakimiColors.softLavender.withValues(alpha: 0.72),
+                      color: theme.accentSoft.withValues(alpha: 0.72),
                     ),
                   ],
                 ),
@@ -716,19 +786,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   children: [
                     Row(
                       children: [
-                        const Text(
+                        Text(
                           '学习计划',
                           style: TextStyle(
-                            color: HakimiColors.textPrimary,
+                            color: theme.textPrimary,
                             fontSize: 14.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                         const Spacer(),
-                        const Text(
+                        Text(
                           '点击调整',
                           style: TextStyle(
-                            color: HakimiColors.textMuted,
+                            color: theme.textMuted,
                             fontSize: 11.5,
                           ),
                         ),
@@ -736,8 +806,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Icon(
                           Icons.arrow_forward_ios_rounded,
                           size: 12,
-                          color:
-                              HakimiColors.softLavender.withValues(alpha: 0.72),
+                          color: theme.accentSoft.withValues(alpha: 0.72),
                         ),
                       ],
                     ),
@@ -749,7 +818,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             key: const Key('profile_daily_new_tile'),
                             label: '每日新学',
                             valueText: '${data.dailyNewGoal} 词',
-                            accent: HakimiColors.softLavender,
+                            accent: theme.accentSoft,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -758,7 +827,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             key: const Key('profile_daily_review_tile'),
                             label: '每日复习上限',
                             valueText: '${data.dailyReviewCap} 词',
-                            accent: HakimiColors.starCyan,
+                            accent: theme.accentSecondary,
                           ),
                         ),
                       ],
@@ -770,10 +839,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         vertical: 9,
                       ),
                       decoration: BoxDecoration(
-                        color: HakimiColors.bgDeep.withValues(alpha: 0.78),
+                        color: theme.bgDeep.withValues(alpha: 0.78),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: HakimiColors.borderSubtle,
+                          color: theme.borderSubtle,
                         ),
                       ),
                       child: Row(
@@ -781,7 +850,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Icon(
                             Icons.event_available_rounded,
                             size: 15,
-                            color: HakimiColors.starGold.withValues(alpha: 0.9),
+                            color: theme.accentTertiary.withValues(alpha: 0.9),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -792,8 +861,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               key: const Key('profile_estimated_finish_date'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: HakimiColors.textPrimary,
+                              style: TextStyle(
+                                color: theme.textPrimary,
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w500,
                               ),
@@ -803,8 +872,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             const SizedBox(width: 8),
                             Text(
                               '剩余 $remainingUnlearned 词',
-                              style: const TextStyle(
-                                color: HakimiColors.textMuted,
+                              style: TextStyle(
+                                color: theme.textMuted,
                                 fontSize: 11.5,
                               ),
                             ),
@@ -829,14 +898,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Icon(
                       Icons.volume_up_rounded,
                       size: 18,
-                      color: HakimiColors.softLavender.withValues(alpha: 0.88),
+                      color: theme.accentSoft.withValues(alpha: 0.88),
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '默认发音',
                         style: TextStyle(
-                          color: HakimiColors.textPrimary,
+                          color: theme.textPrimary,
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                         ),
@@ -863,14 +932,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Icon(
                       Icons.vibration_rounded,
                       size: 18,
-                      color: HakimiColors.softLavender.withValues(alpha: 0.88),
+                      color: theme.accentSoft.withValues(alpha: 0.88),
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         '交互震动反馈',
                         style: TextStyle(
-                          color: HakimiColors.textPrimary,
+                          color: theme.textPrimary,
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                         ),
@@ -882,25 +951,125 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       onChanged: _handleToggleHaptic,
                       thumbColor: WidgetStateProperty.resolveWith((states) {
                         if (states.contains(WidgetState.selected)) {
-                          return HakimiColors.textPrimary;
+                          return theme.textPrimary;
                         }
-                        return HakimiColors.textSecondary;
+                        return theme.textSecondary;
                       }),
                       trackColor: WidgetStateProperty.resolveWith((states) {
                         if (states.contains(WidgetState.selected)) {
-                          return HakimiColors.primaryPurple
-                              .withValues(alpha: 0.65);
+                          return theme.accentPrimary.withValues(alpha: 0.65);
                         }
-                        return HakimiColors.bgDeep.withValues(alpha: 0.9);
+                        return theme.bgDeep.withValues(alpha: 0.9);
                       }),
                       trackOutlineColor:
                           WidgetStateProperty.resolveWith((states) {
                         if (states.contains(WidgetState.selected)) {
-                          return HakimiColors.softLavender
-                              .withValues(alpha: 0.55);
+                          return theme.accentSoft.withValues(alpha: 0.55);
                         }
-                        return HakimiColors.borderSubtle;
+                        return theme.borderSubtle;
                       }),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              // Study screen sleeping cat tree companion toggle (enabled by default).
+              StarryGlassCard(
+                key: const Key('profile_cat_tree_card'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 9,
+                ),
+                borderRadius: 20,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.pets_rounded,
+                      size: 18,
+                      color: theme.accentSoft.withValues(alpha: 0.88),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '背词界面猫爬架小猫',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('profile_cat_tree_switch'),
+                      value: data.showCatTree,
+                      onChanged: _handleToggleShowCatTree,
+                      thumbColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return theme.textPrimary;
+                        }
+                        return theme.textSecondary;
+                      }),
+                      trackColor: WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return theme.accentPrimary.withValues(alpha: 0.65);
+                        }
+                        return theme.bgDeep.withValues(alpha: 0.9);
+                      }),
+                      trackOutlineColor:
+                          WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return theme.accentSoft.withValues(alpha: 0.55);
+                        }
+                        return theme.borderSubtle;
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              // Theme skin switcher preference opening instant live theme sheet.
+              StarryGlassCard(
+                key: const Key('profile_theme_pack_card'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 14,
+                ),
+                borderRadius: 20,
+                onTap: _openThemePackSheet,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.palette_outlined,
+                      size: 18,
+                      color: theme.accentSoft.withValues(alpha: 0.88),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '主题皮肤',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    _ThemePreviewDots(colors: theme.previewColors),
+                    const SizedBox(width: 8),
+                    Text(
+                      theme.name,
+                      key: const Key('profile_current_theme_name'),
+                      style: TextStyle(
+                        color: theme.accentSoft,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 13,
+                      color: theme.accentSoft.withValues(alpha: 0.72),
                     ),
                   ],
                 ),
@@ -913,10 +1082,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       '离线词库信息',
                       style: TextStyle(
-                        color: HakimiColors.textPrimary,
+                        color: theme.textPrimary,
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
                       ),
@@ -949,14 +1118,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
                 borderRadius: 22,
                 child: Column(
-                  children: const [
-                    _ReservedSlotRow(
+                  children: [
+                    const _ReservedSlotRow(
                       icon: Icons.bookmark_border_rounded,
                       title: '我的生词本与自建词卡',
                       tag: '即将上线',
                     ),
-                    Divider(height: 1, color: HakimiColors.borderSubtle),
-                    _ReservedSlotRow(
+                    Divider(height: 1, color: theme.borderSubtle),
+                    const _ReservedSlotRow(
                       icon: Icons.calendar_month_outlined,
                       title: '星芒打卡日历与学习热力图',
                       tag: '即将上线',
@@ -988,19 +1157,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Icons.system_update_outlined,
                           size: 19,
                           color: availableRelease != null
-                              ? HakimiColors.starGold
-                              : HakimiColors.softLavender
-                                  .withValues(alpha: 0.88),
+                              ? theme.accentTertiary
+                              : theme.accentSoft.withValues(alpha: 0.88),
                         ),
                         const SizedBox(width: 11),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
+                              Text(
                                 '检查更新',
                                 style: TextStyle(
-                                  color: HakimiColors.textPrimary,
+                                  color: theme.textPrimary,
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1009,8 +1177,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               Text(
                                 versionSubtitle,
                                 key: const Key('profile_app_version_text'),
-                                style: const TextStyle(
-                                  color: HakimiColors.textMuted,
+                                style: TextStyle(
+                                  color: theme.textMuted,
                                   fontSize: 11.5,
                                 ),
                               ),
@@ -1019,12 +1187,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         const SizedBox(width: 8),
                         if (_checkingUpdate)
-                          const SizedBox(
+                          SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: HakimiColors.primaryPurple,
+                              color: theme.accentPrimary,
                             ),
                           )
                         else ...[
@@ -1035,19 +1203,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: HakimiColors.starGold
+                                color: theme.accentTertiary
                                     .withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(99),
                                 border: Border.all(
-                                  color: HakimiColors.starGold
+                                  color: theme.accentTertiary
                                       .withValues(alpha: 0.42),
                                   width: 0.8,
                                 ),
                               ),
                               child: Text(
                                 '新版 ${availableRelease.versionLabel}',
-                                style: const TextStyle(
-                                  color: HakimiColors.starGold,
+                                style: TextStyle(
+                                  color: theme.accentTertiary,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1058,8 +1226,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Icon(
                             Icons.arrow_forward_ios_rounded,
                             size: 13,
-                            color: HakimiColors.softLavender
-                                .withValues(alpha: 0.72),
+                            color: theme.accentSoft.withValues(alpha: 0.72),
                           ),
                         ],
                       ],
@@ -1069,12 +1236,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               const SizedBox(height: 16),
               // Data management: JSON backup export & import.
-              const Padding(
-                padding: EdgeInsets.only(left: 4, bottom: 8),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
                 child: Text(
                   '数据管理',
                   style: TextStyle(
-                    color: HakimiColors.textMuted,
+                    color: theme.textMuted,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.4,
@@ -1090,23 +1257,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     _DataActionRow(
                       rowKey: const Key('profile_export_backup_btn'),
                       icon: Icons.file_upload_outlined,
-                      iconColor: HakimiColors.starCyan,
+                      iconColor: theme.accentSecondary,
                       title: '导出学习备份',
                       subtitle: '将学习进度、打卡记录、生词收藏与偏好导出为 JSON',
                       loading: _exportingBackup,
                       onTap: _exportingBackup ? null : _handleExportBackup,
                     ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Divider(
                         height: 1,
-                        color: HakimiColors.borderSubtle,
+                        color: theme.borderSubtle,
                       ),
                     ),
                     _DataActionRow(
                       rowKey: const Key('profile_import_backup_btn'),
                       icon: Icons.file_download_outlined,
-                      iconColor: HakimiColors.successMint,
+                      iconColor: theme.successColor,
                       title: '导入学习备份',
                       subtitle: '从本地 JSON 备份文件一键还原学习记录与偏好',
                       loading: _importingBackup,
@@ -1132,7 +1299,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       color: const Color(0xFF23131E).withValues(alpha: 0.84),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                        color: const Color(0xFFF87171).withValues(alpha: 0.34),
+                        color: theme.dangerColor.withValues(alpha: 0.34),
                         width: 1,
                       ),
                     ),
@@ -1141,14 +1308,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Icon(
                           Icons.delete_outline_rounded,
                           size: 19,
-                          color: const Color(0xFFF87171).withValues(alpha: 0.92),
+                          color: theme.dangerColor.withValues(alpha: 0.92),
                         ),
                         const SizedBox(width: 11),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
+                              const Text(
                                 '清除用户学习数据',
                                 style: TextStyle(
                                   color: Color(0xFFFCA5A5),
@@ -1156,11 +1323,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              SizedBox(height: 3),
+                              const SizedBox(height: 3),
                               Text(
                                 '清空打卡、背词与复习进度、生词本与计划，不影响词库与基础偏好',
                                 style: TextStyle(
-                                  color: HakimiColors.textMuted,
+                                  color: theme.textMuted,
                                   fontSize: 11.5,
                                 ),
                               ),
@@ -1169,20 +1336,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         const SizedBox(width: 8),
                         if (_clearingUserData)
-                          const SizedBox(
+                          SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Color(0xFFF87171),
+                              color: theme.dangerColor,
                             ),
                           )
                         else
                           Icon(
                             Icons.arrow_forward_ios_rounded,
                             size: 13,
-                            color:
-                                const Color(0xFFF87171).withValues(alpha: 0.72),
+                            color: theme.dangerColor.withValues(alpha: 0.72),
                           ),
                       ],
                     ),
@@ -1190,6 +1356,316 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThemePreviewDots extends StatelessWidget {
+  const _ThemePreviewDots({required this.colors});
+
+  final List<Color> colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = colors.length > 3 ? colors.sublist(1) : colors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < visible.length; i++) ...[
+          if (i > 0) const SizedBox(width: 4),
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: visible[i],
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.22),
+                width: 0.8,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ThemePackPickerSheet extends StatelessWidget {
+  const _ThemePackPickerSheet({
+    required this.onSelectPack,
+  });
+
+  final ValueChanged<AppThemePack> onSelectPack;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeTheme = AppThemeScope.of(context);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+
+    return Container(
+      key: const Key('theme_pack_picker_sheet'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            activeTheme.surfaceElevated,
+            activeTheme.bgDeep,
+          ],
+        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(
+            color: activeTheme.borderHighlight.withValues(alpha: 0.72),
+            width: 1,
+          ),
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: activeTheme.textMuted.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
+              const SizedBox(width: 8),
+              Text(
+                '选择主题皮肤',
+                style: TextStyle(
+                  color: activeTheme.textPrimary,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                key: const Key('theme_pack_picker_close_btn'),
+                onPressed: () => Navigator.of(context).pop(),
+                style: TextButton.styleFrom(
+                  foregroundColor: activeTheme.textSecondary,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                ),
+                child: const Text('完成'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '点击即刻切换全站配色与氛围，无需重启应用',
+            style: TextStyle(
+              color: activeTheme.textMuted,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 16),
+          for (var i = 0; i < AppThemePacks.builtIn.length; i++) ...[
+            if (i > 0) const SizedBox(height: 12),
+            _ThemePackOptionTile(
+              pack: AppThemePacks.builtIn[i],
+              selected: AppThemePacks.builtIn[i].id == activeTheme.id,
+              activeTheme: activeTheme,
+              onTap: () => onSelectPack(AppThemePacks.builtIn[i]),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ThemePackOptionTile extends StatelessWidget {
+  const _ThemePackOptionTile({
+    required this.pack,
+    required this.selected,
+    required this.activeTheme,
+    required this.onTap,
+  });
+
+  final AppThemePack pack;
+  final bool selected;
+  final AppThemePack activeTheme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(20);
+    return Material(
+      color: Colors.transparent,
+      borderRadius: radius,
+      child: Ink(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              pack.bgDeep.withValues(alpha: 0.96),
+              pack.bgIndigo.withValues(alpha: 0.92),
+            ],
+          ),
+          border: Border.all(
+            color: selected
+                ? pack.accentPrimary.withValues(alpha: 0.85)
+                : activeTheme.borderSubtle,
+            width: selected ? 1.5 : 1.0,
+          ),
+          boxShadow: selected
+              ? [
+                  BoxShadow(
+                    color: pack.accentPrimary.withValues(alpha: 0.18),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : null,
+        ),
+        child: InkWell(
+          key: Key('theme_pack_option_${pack.id}'),
+          onTap: onTap,
+          borderRadius: radius,
+          splashColor: pack.accentPrimary.withValues(alpha: 0.18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            child: Row(
+              children: [
+                // Mini swatch capsule showcasing the pack's gradient & accents.
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        pack.bgVoid,
+                        pack.bgIndigo,
+                        pack.accentPrimary.withValues(alpha: 0.75),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: pack.accentSoft.withValues(alpha: 0.45),
+                      width: 1,
+                    ),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: pack.accentSoft,
+                        boxShadow: [
+                          BoxShadow(
+                            color: pack.accentPrimary.withValues(alpha: 0.75),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              pack.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: pack.textPrimary,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (pack.isDefault) ...[
+                            const SizedBox(width: 7),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: pack.accentPrimary.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color:
+                                      pack.accentSoft.withValues(alpha: 0.35),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                '默认',
+                                style: TextStyle(
+                                  color: pack.accentSoft,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        pack.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: pack.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                if (selected)
+                  Container(
+                    key: Key('theme_pack_selected_${pack.id}'),
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: pack.accentPrimary,
+                    ),
+                    child: Icon(
+                      Icons.check_rounded,
+                      size: 16,
+                      color: pack.onAccentPrimary,
+                    ),
+                  )
+                else
+                  Icon(
+                    Icons.radio_button_unchecked_rounded,
+                    size: 22,
+                    color: pack.textMuted.withValues(alpha: 0.75),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1208,12 +1684,13 @@ class _AccentSegmentedSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: HakimiColors.bgDeep.withValues(alpha: 0.82),
+        color: theme.bgDeep.withValues(alpha: 0.82),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: HakimiColors.borderSubtle),
+        border: Border.all(color: theme.borderSubtle),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1221,10 +1698,12 @@ class _AccentSegmentedSwitch extends StatelessWidget {
           _buildOption(
             key: const Key('profile_accent_us_btn'),
             accent: PronunciationAccent.us,
+            theme: theme,
           ),
           _buildOption(
             key: const Key('profile_accent_uk_btn'),
             accent: PronunciationAccent.uk,
+            theme: theme,
           ),
         ],
       ),
@@ -1234,6 +1713,7 @@ class _AccentSegmentedSwitch extends StatelessWidget {
   Widget _buildOption({
     required Key key,
     required PronunciationAccent accent,
+    required AppThemePack theme,
   }) {
     final active = selected == accent;
     return Material(
@@ -1248,16 +1728,14 @@ class _AccentSegmentedSwitch extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? HakimiColors.primaryPurple.withValues(alpha: 0.24)
+                ? theme.accentPrimary.withValues(alpha: 0.24)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(9),
           ),
           child: Text(
             accent.label,
             style: TextStyle(
-              color: active
-                  ? HakimiColors.textPrimary
-                  : HakimiColors.textMuted,
+              color: active ? theme.textPrimary : theme.textMuted,
               fontSize: 12.5,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
@@ -1282,20 +1760,21 @@ class _StudyPlanMetricTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: HakimiColors.bgDeep.withValues(alpha: 0.72),
+        color: theme.bgDeep.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: HakimiColors.borderSubtle),
+        border: Border.all(color: theme.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             label,
-            style: const TextStyle(
-              color: HakimiColors.textMuted,
+            style: TextStyle(
+              color: theme.textMuted,
               fontSize: 11.5,
             ),
           ),
@@ -1350,15 +1829,16 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 28),
       child: Container(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         decoration: BoxDecoration(
-          color: HakimiColors.surfaceElevated,
+          color: theme.surfaceElevated,
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: HakimiColors.borderHighlight),
+          border: Border.all(color: theme.borderHighlight),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.52),
@@ -1371,10 +1851,10 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               '修改昵称',
               style: TextStyle(
-                color: HakimiColors.textPrimary,
+                color: theme.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.w700,
               ),
@@ -1392,18 +1872,18 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
                   setState(() => _errorText = null);
                 }
               },
-              style: const TextStyle(
-                color: HakimiColors.textPrimary,
+              style: TextStyle(
+                color: theme.textPrimary,
                 fontSize: 14.5,
               ),
               decoration: InputDecoration(
                 hintText: '输入你的星穹昵称',
-                hintStyle: const TextStyle(color: HakimiColors.textMuted),
+                hintStyle: TextStyle(color: theme.textMuted),
                 errorText: _errorText,
                 filled: true,
-                fillColor: HakimiColors.bgDeep,
-                counterStyle: const TextStyle(
-                  color: HakimiColors.textMuted,
+                fillColor: theme.bgDeep,
+                counterStyle: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 11,
                 ),
                 contentPadding: const EdgeInsets.symmetric(
@@ -1412,16 +1892,15 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide:
-                      const BorderSide(color: HakimiColors.primaryPurple),
+                  borderSide: BorderSide(color: theme.accentPrimary),
                 ),
               ),
             ),
@@ -1432,7 +1911,7 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   style: TextButton.styleFrom(
-                    foregroundColor: HakimiColors.textSecondary,
+                    foregroundColor: theme.textSecondary,
                   ),
                   child: const Text('取消'),
                 ),
@@ -1441,8 +1920,8 @@ class _NicknameEditorDialogState extends State<_NicknameEditorDialog> {
                   key: const Key('nickname_editor_save_btn'),
                   onPressed: _submit,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1511,15 +1990,16 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 28),
       child: Container(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         decoration: BoxDecoration(
-          color: HakimiColors.surfaceElevated,
+          color: theme.surfaceElevated,
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: HakimiColors.borderHighlight),
+          border: Border.all(color: theme.borderHighlight),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.52),
@@ -1534,8 +2014,8 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
           children: [
             Text(
               widget.title,
-              style: const TextStyle(
-                color: HakimiColors.textPrimary,
+              style: TextStyle(
+                color: theme.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.w700,
               ),
@@ -1543,8 +2023,8 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
             const SizedBox(height: 6),
             Text(
               widget.subtitle,
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 12.5,
               ),
             ),
@@ -1562,38 +2042,37 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
                   setState(() => _errorText = null);
                 }
               },
-              style: const TextStyle(
-                color: HakimiColors.textPrimary,
+              style: TextStyle(
+                color: theme.textPrimary,
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
               ),
               decoration: InputDecoration(
                 hintText: '${widget.min} ~ ${widget.max}',
-                hintStyle: const TextStyle(color: HakimiColors.textMuted),
+                hintStyle: TextStyle(color: theme.textMuted),
                 suffixText: '词 / 天',
-                suffixStyle: const TextStyle(
-                  color: HakimiColors.textMuted,
+                suffixStyle: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 12.5,
                 ),
                 errorText: _errorText,
                 filled: true,
-                fillColor: HakimiColors.bgDeep,
+                fillColor: theme.bgDeep,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 14,
                   vertical: 12,
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide: const BorderSide(color: HakimiColors.borderSubtle),
+                  borderSide: BorderSide(color: theme.borderSubtle),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(14),
-                  borderSide:
-                      const BorderSide(color: HakimiColors.primaryPurple),
+                  borderSide: BorderSide(color: theme.accentPrimary),
                 ),
               ),
             ),
@@ -1604,7 +2083,7 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   style: TextButton.styleFrom(
-                    foregroundColor: HakimiColors.textSecondary,
+                    foregroundColor: theme.textSecondary,
                   ),
                   child: const Text('取消'),
                 ),
@@ -1613,8 +2092,8 @@ class _CustomNumberDialogState extends State<_CustomNumberDialog> {
                   key: const Key('study_plan_custom_number_save_btn'),
                   onPressed: _submit,
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -1788,6 +2267,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final finishText = formatEstimatedFinishDate(
       remainingUnlearned: widget.remainingUnlearned,
@@ -1808,18 +2288,18 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
 
     return Container(
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            HakimiColors.surfaceElevated,
-            HakimiColors.bgDeep,
+            theme.surfaceElevated,
+            theme.bgDeep,
           ],
         ),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border(
           top: BorderSide(
-            color: HakimiColors.borderHighlight.withValues(alpha: 0.72),
+            color: theme.borderHighlight.withValues(alpha: 0.72),
             width: 1,
           ),
         ),
@@ -1834,7 +2314,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
               width: 38,
               height: 4,
               decoration: BoxDecoration(
-                color: HakimiColors.textMuted.withValues(alpha: 0.45),
+                color: theme.textMuted.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(99),
               ),
             ),
@@ -1842,10 +2322,10 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
           const SizedBox(height: 14),
           Row(
             children: [
-              const Text(
+              Text(
                 '调整学习计划',
                 style: TextStyle(
-                  color: HakimiColors.textPrimary,
+                  color: theme.textPrimary,
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
                 ),
@@ -1854,7 +2334,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 style: TextButton.styleFrom(
-                  foregroundColor: HakimiColors.textSecondary,
+                  foregroundColor: theme.textSecondary,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   minimumSize: const Size(0, 34),
                 ),
@@ -1867,9 +2347,9 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: HakimiColors.bgVoid.withValues(alpha: 0.72),
+              color: theme.bgVoid.withValues(alpha: 0.72),
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: HakimiColors.borderSubtle),
+              border: Border.all(color: theme.borderSubtle),
             ),
             child: Row(
               children: [
@@ -1882,7 +2362,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                         ? '>100'
                         : '$_effectiveNewGoal 词',
                     selected: _activeTab == 0,
-                    accent: HakimiColors.softLavender,
+                    accent: theme.accentSoft,
                     onTap: () => setState(() => _activeTab = 0),
                   ),
                 ),
@@ -1896,7 +2376,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                         ? '>300'
                         : '$_effectiveReviewCap 词',
                     selected: _activeTab == 1,
-                    accent: HakimiColors.starCyan,
+                    accent: theme.accentSecondary,
                     onTap: () => setState(() => _activeTab = 1),
                   ),
                 ),
@@ -1917,7 +2397,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                     controller: _newController,
                     labels: newLabels,
                     selectedIndex: _newIndex,
-                    accentColor: HakimiColors.softLavender,
+                    accentColor: theme.accentSoft,
                     onSelectedIndexChanged: (index) {
                       AppHaptics.selectionClick();
                       setState(() => _newIndex = index);
@@ -1934,10 +2414,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                       key: const Key('study_plan_custom_new_btn'),
                       onPressed: _promptCustomNewGoal,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: HakimiColors.softLavender,
-                        side: const BorderSide(
-                          color: HakimiColors.borderHighlight,
-                        ),
+                        foregroundColor: theme.accentSoft,
+                        side: BorderSide(color: theme.borderHighlight),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -1963,16 +2441,16 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                       vertical: 11,
                     ),
                     decoration: BoxDecoration(
-                      color: HakimiColors.surfaceCard.withValues(alpha: 0.85),
+                      color: theme.surfaceCard.withValues(alpha: 0.85),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: HakimiColors.borderSubtle),
+                      border: Border.all(color: theme.borderSubtle),
                     ),
                     child: Row(
                       children: [
                         Icon(
                           Icons.auto_awesome_rounded,
                           size: 16,
-                          color: HakimiColors.starGold.withValues(alpha: 0.92),
+                          color: theme.accentTertiary.withValues(alpha: 0.92),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -1982,8 +2460,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                               Text(
                                 finishText,
                                 key: const Key('study_plan_sheet_finish_date'),
-                                style: const TextStyle(
-                                  color: HakimiColors.textPrimary,
+                                style: TextStyle(
+                                  color: theme.textPrimary,
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1994,8 +2472,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                                   '${widget.currentBookName ?? '当前词书'} · 剩余 ${widget.remainingUnlearned} 词（约 $daysNeeded 天）',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: HakimiColors.textMuted,
+                                  style: TextStyle(
+                                    color: theme.textMuted,
                                     fontSize: 11.5,
                                   ),
                                 ),
@@ -2017,7 +2495,7 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                     controller: _reviewController,
                     labels: reviewLabels,
                     selectedIndex: _reviewIndex,
-                    accentColor: HakimiColors.starCyan,
+                    accentColor: theme.accentSecondary,
                     onSelectedIndexChanged: (index) {
                       AppHaptics.selectionClick();
                       setState(() => _reviewIndex = index);
@@ -2034,9 +2512,9 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                       key: const Key('study_plan_custom_review_btn'),
                       onPressed: _promptCustomReviewCap,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: HakimiColors.starCyan,
+                        foregroundColor: theme.accentSecondary,
                         side: BorderSide(
-                          color: HakimiColors.starCyan.withValues(alpha: 0.45),
+                          color: theme.accentSecondary.withValues(alpha: 0.45),
                         ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
@@ -2065,13 +2543,13 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                     ),
                     decoration: BoxDecoration(
                       color: _needsReviewWarning
-                          ? HakimiColors.warmAmber.withValues(alpha: 0.12)
-                          : HakimiColors.surfaceCard.withValues(alpha: 0.85),
+                          ? theme.warningColor.withValues(alpha: 0.12)
+                          : theme.surfaceCard.withValues(alpha: 0.85),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: _needsReviewWarning
-                            ? HakimiColors.warmAmber.withValues(alpha: 0.42)
-                            : HakimiColors.borderSubtle,
+                            ? theme.warningColor.withValues(alpha: 0.42)
+                            : theme.borderSubtle,
                       ),
                     ),
                     child: Row(
@@ -2082,8 +2560,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                               : Icons.verified_outlined,
                           size: 16,
                           color: _needsReviewWarning
-                              ? HakimiColors.warmAmber
-                              : HakimiColors.successMint,
+                              ? theme.warningColor
+                              : theme.successColor,
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -2096,8 +2574,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
                                 : const Key('study_plan_review_ok'),
                             style: TextStyle(
                               color: _needsReviewWarning
-                                  ? HakimiColors.warmAmber
-                                  : HakimiColors.textSecondary,
+                                  ? theme.warningColor
+                                  : theme.textSecondary,
                               fontSize: 12.5,
                               fontWeight: _needsReviewWarning
                                   ? FontWeight.w500
@@ -2117,8 +2595,8 @@ class _StudyPlanPickerSheetState extends State<_StudyPlanPickerSheet> {
             key: const Key('study_plan_confirm_btn'),
             onPressed: _handleConfirm,
             style: FilledButton.styleFrom(
-              backgroundColor: HakimiColors.primaryPurple,
-              foregroundColor: const Color(0xFF120C29),
+              backgroundColor: theme.accentPrimary,
+              foregroundColor: theme.onAccentPrimary,
               padding: const EdgeInsets.symmetric(vertical: 14),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
@@ -2156,6 +2634,7 @@ class _SegmentedPlanTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -2180,9 +2659,7 @@ class _SegmentedPlanTab extends StatelessWidget {
             Text(
               title,
               style: TextStyle(
-                color: selected
-                    ? HakimiColors.textPrimary
-                    : HakimiColors.textSecondary,
+                color: selected ? theme.textPrimary : theme.textSecondary,
                 fontSize: 13,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
@@ -2191,7 +2668,7 @@ class _SegmentedPlanTab extends StatelessWidget {
             Text(
               valueBadge,
               style: TextStyle(
-                color: selected ? accent : HakimiColors.textMuted,
+                color: selected ? accent : theme.textMuted,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -2226,12 +2703,13 @@ class _DarkWheelPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Container(
       height: 208,
       decoration: BoxDecoration(
-        color: HakimiColors.bgVoid.withValues(alpha: 0.56),
+        color: theme.bgVoid.withValues(alpha: 0.56),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: HakimiColors.borderSubtle),
+        border: Border.all(color: theme.borderSubtle),
       ),
       child: Stack(
         alignment: Alignment.center,
@@ -2282,9 +2760,7 @@ class _DarkWheelPicker extends StatelessWidget {
                     child: Text(
                       labels[index],
                       style: TextStyle(
-                        color: isSelected
-                            ? HakimiColors.textPrimary
-                            : HakimiColors.textMuted,
+                        color: isSelected ? theme.textPrimary : theme.textMuted,
                         fontSize: isSelected ? 17.5 : 14.5,
                         fontWeight:
                             isSelected ? FontWeight.w700 : FontWeight.w500,
@@ -2310,8 +2786,8 @@ class _DarkWheelPicker extends StatelessWidget {
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      HakimiColors.bgVoid.withValues(alpha: 0.88),
-                      HakimiColors.bgVoid.withValues(alpha: 0.0),
+                      theme.bgVoid.withValues(alpha: 0.88),
+                      theme.bgVoid.withValues(alpha: 0.0),
                     ],
                   ),
                 ),
@@ -2333,8 +2809,8 @@ class _DarkWheelPicker extends StatelessWidget {
                     begin: Alignment.bottomCenter,
                     end: Alignment.topCenter,
                     colors: [
-                      HakimiColors.bgVoid.withValues(alpha: 0.88),
-                      HakimiColors.bgVoid.withValues(alpha: 0.0),
+                      theme.bgVoid.withValues(alpha: 0.88),
+                      theme.bgVoid.withValues(alpha: 0.0),
                     ],
                   ),
                 ),
@@ -2362,6 +2838,7 @@ class _ProfileStatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return StarryGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       borderRadius: 20,
@@ -2371,8 +2848,8 @@ class _ProfileStatCard extends StatelessWidget {
         children: [
           Text(
             label,
-            style: const TextStyle(
-              color: HakimiColors.textMuted,
+            style: TextStyle(
+              color: theme.textMuted,
               fontSize: 12,
             ),
           ),
@@ -2392,8 +2869,8 @@ class _ProfileStatCard extends StatelessWidget {
               const SizedBox(width: 4),
               Text(
                 suffix,
-                style: const TextStyle(
-                  color: HakimiColors.textMuted,
+                style: TextStyle(
+                  color: theme.textMuted,
                   fontSize: 11.5,
                 ),
               ),
@@ -2416,20 +2893,21 @@ class _InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Row(
       children: [
         Text(
           label,
-          style: const TextStyle(
-            color: HakimiColors.textSecondary,
+          style: TextStyle(
+            color: theme.textSecondary,
             fontSize: 13,
           ),
         ),
         const Spacer(),
         Text(
           value,
-          style: const TextStyle(
-            color: HakimiColors.textPrimary,
+          style: TextStyle(
+            color: theme.textPrimary,
             fontSize: 13,
             fontWeight: FontWeight.w500,
           ),
@@ -2452,17 +2930,18 @@ class _ReservedSlotRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Row(
         children: [
-          Icon(icon, size: 19, color: HakimiColors.softLavender),
+          Icon(icon, size: 19, color: theme.accentSoft),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               title,
-              style: const TextStyle(
-                color: HakimiColors.textSecondary,
+              style: TextStyle(
+                color: theme.textSecondary,
                 fontSize: 13.5,
               ),
             ),
@@ -2470,14 +2949,14 @@ class _ReservedSlotRow extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
-              color: HakimiColors.bgDeep.withValues(alpha: 0.75),
+              color: theme.bgDeep.withValues(alpha: 0.75),
               borderRadius: BorderRadius.circular(99),
-              border: Border.all(color: HakimiColors.borderSubtle),
+              border: Border.all(color: theme.borderSubtle),
             ),
             child: Text(
               tag,
-              style: const TextStyle(
-                color: HakimiColors.textMuted,
+              style: TextStyle(
+                color: theme.textMuted,
                 fontSize: 10.5,
               ),
             ),
@@ -2493,6 +2972,7 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Dialog(
       key: const Key('clear_user_data_dialog'),
       backgroundColor: Colors.transparent,
@@ -2500,10 +2980,10 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         decoration: BoxDecoration(
-          color: HakimiColors.surfaceElevated,
+          color: theme.surfaceElevated,
           borderRadius: BorderRadius.circular(22),
           border: Border.all(
-            color: const Color(0xFFF87171).withValues(alpha: 0.42),
+            color: theme.dangerColor.withValues(alpha: 0.42),
           ),
           boxShadow: [
             BoxShadow(
@@ -2524,23 +3004,23 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
                   height: 34,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                    color: theme.dangerColor.withValues(alpha: 0.14),
                     border: Border.all(
-                      color: const Color(0xFFF87171).withValues(alpha: 0.36),
+                      color: theme.dangerColor.withValues(alpha: 0.36),
                     ),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.warning_amber_rounded,
                     size: 18,
-                    color: Color(0xFFF87171),
+                    color: theme.dangerColor,
                   ),
                 ),
                 const SizedBox(width: 10),
-                const Expanded(
+                Expanded(
                   child: Text(
                     '确认清除用户学习数据？',
                     style: TextStyle(
-                      color: HakimiColors.textPrimary,
+                      color: theme.textPrimary,
                       fontSize: 16.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -2549,10 +3029,10 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 14),
-            const Text(
-              '此操作将清空累计与连续打卡天数、所有背词与复习进度、生词本收藏以及短期计划记录，且无法恢复。\n\n不会影响离线词库本体，也不会清除你的昵称、默认发音、震动反馈、词书排序与每日学习目标设置。',
+            Text(
+              '此操作将清空累计与连续打卡天数、所有背词与复习进度、生词本收藏以及短期计划记录，且无法恢复。\n\n不会影响离线词库本体，也不会清除你的昵称、主题皮肤、默认发音、震动反馈、词书排序与每日学习目标设置。',
               style: TextStyle(
-                color: HakimiColors.textSecondary,
+                color: theme.textSecondary,
                 fontSize: 13,
                 height: 1.55,
               ),
@@ -2565,7 +3045,7 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
                   key: const Key('clear_user_data_cancel_btn'),
                   onPressed: () => Navigator.of(context).pop(false),
                   style: TextButton.styleFrom(
-                    foregroundColor: HakimiColors.textSecondary,
+                    foregroundColor: theme.textSecondary,
                   ),
                   child: const Text('取消'),
                 ),
@@ -2575,7 +3055,7 @@ class _ClearUserDataConfirmDialog extends StatelessWidget {
                   onPressed: () => Navigator.of(context).pop(true),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFFEF4444),
-                    foregroundColor: HakimiColors.textPrimary,
+                    foregroundColor: theme.textPrimary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -2615,6 +3095,7 @@ class _DataActionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -2633,8 +3114,8 @@ class _DataActionRow extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
-                        color: HakimiColors.textPrimary,
+                      style: TextStyle(
+                        color: theme.textPrimary,
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
@@ -2642,8 +3123,8 @@ class _DataActionRow extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       subtitle,
-                      style: const TextStyle(
-                        color: HakimiColors.textMuted,
+                      style: TextStyle(
+                        color: theme.textMuted,
                         fontSize: 11.5,
                       ),
                     ),
@@ -2664,7 +3145,7 @@ class _DataActionRow extends StatelessWidget {
                 Icon(
                   Icons.arrow_forward_ios_rounded,
                   size: 13,
-                  color: HakimiColors.softLavender.withValues(alpha: 0.72),
+                  color: theme.accentSoft.withValues(alpha: 0.72),
                 ),
             ],
           ),
@@ -2685,6 +3166,7 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final exportedAtText = summary.formattedExportedAt;
     return Dialog(
       key: const Key('import_backup_dialog'),
@@ -2693,9 +3175,9 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         decoration: BoxDecoration(
-          color: HakimiColors.surfaceElevated,
+          color: theme.surfaceElevated,
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: HakimiColors.borderHighlight),
+          border: Border.all(color: theme.borderHighlight),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.56),
@@ -2715,23 +3197,23 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
                   height: 34,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: HakimiColors.successMint.withValues(alpha: 0.14),
+                    color: theme.successColor.withValues(alpha: 0.14),
                     border: Border.all(
-                      color: HakimiColors.successMint.withValues(alpha: 0.36),
+                      color: theme.successColor.withValues(alpha: 0.36),
                     ),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.restore_rounded,
                     size: 18,
-                    color: HakimiColors.successMint,
+                    color: theme.successColor,
                   ),
                 ),
                 const SizedBox(width: 10),
-                const Expanded(
+                Expanded(
                   child: Text(
                     '确认导入学习备份？',
                     style: TextStyle(
-                      color: HakimiColors.textPrimary,
+                      color: theme.textPrimary,
                       fontSize: 16.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -2743,17 +3225,17 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(13),
               decoration: BoxDecoration(
-                color: HakimiColors.bgDeep.withValues(alpha: 0.78),
+                color: theme.bgDeep.withValues(alpha: 0.78),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: HakimiColors.borderSubtle),
+                border: Border.all(color: theme.borderSubtle),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     summary.overviewText,
-                    style: const TextStyle(
-                      color: HakimiColors.textPrimary,
+                    style: TextStyle(
+                      color: theme.textPrimary,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       height: 1.45,
@@ -2764,8 +3246,8 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
                     exportedAtText != null
                         ? '文件：$fileName\n导出时间：$exportedAtText'
                         : '文件：$fileName',
-                    style: const TextStyle(
-                      color: HakimiColors.textMuted,
+                    style: TextStyle(
+                      color: theme.textMuted,
                       fontSize: 11.5,
                       height: 1.45,
                     ),
@@ -2774,10 +3256,10 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            const Text(
+            Text(
               '导入将以原子事务覆盖当前设备上的背词进度、打卡日志、生词本、短期计划与基础偏好设置（不影响离线词库本体）。',
               style: TextStyle(
-                color: HakimiColors.textSecondary,
+                color: theme.textSecondary,
                 fontSize: 12.5,
                 height: 1.5,
               ),
@@ -2790,7 +3272,7 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
                   key: const Key('import_backup_cancel_btn'),
                   onPressed: () => Navigator.of(context).pop(false),
                   style: TextButton.styleFrom(
-                    foregroundColor: HakimiColors.textSecondary,
+                    foregroundColor: theme.textSecondary,
                   ),
                   child: const Text('取消'),
                 ),
@@ -2799,8 +3281,8 @@ class _ImportBackupConfirmDialog extends StatelessWidget {
                   key: const Key('import_backup_confirm_btn'),
                   onPressed: () => Navigator.of(context).pop(true),
                   style: FilledButton.styleFrom(
-                    backgroundColor: HakimiColors.primaryPurple,
-                    foregroundColor: const Color(0xFF120C29),
+                    backgroundColor: theme.accentPrimary,
+                    foregroundColor: theme.onAccentPrimary,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),

@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
-import '../services/tts_service.dart';
+import '../services/audio_manager.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -121,7 +121,10 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
     if (widget.onSpeak != null) {
       await widget.onSpeak!(text, language: language);
     } else {
-      await TtsService.instance.speak(text, language: language);
+      await AudioManager.instance.playWordAudio(
+        text,
+        isUs: AudioManager.isUsFromLanguage(language),
+      );
     }
   }
 
@@ -176,10 +179,11 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
-      backgroundColor: HakimiColors.bgVoid,
+      backgroundColor: theme.bgVoid,
       body: StarryNightBackground(
         isCheckedIn: true,
         child: SafeArea(
@@ -219,6 +223,7 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
   }
 
   Widget _buildTopBar(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 10, 4),
       child: Row(
@@ -226,23 +231,23 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
           IconButton(
             key: const Key('word_detail_back_btn'),
             onPressed: () => Navigator.of(context).pop(),
-            icon: const Icon(
+            icon: Icon(
               Icons.arrow_back_ios_new_rounded,
               size: 19,
-              color: HakimiColors.textPrimary,
+              color: theme.textPrimary,
             ),
             tooltip: '返回',
           ),
           const SizedBox(width: 2),
           const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
               '单词详情',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: HakimiColors.textPrimary,
+                color: theme.textPrimary,
                 fontSize: 16.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.2,
@@ -256,9 +261,7 @@ class _WordDetailScreenState extends State<WordDetailScreen> {
             icon: Icon(
               _isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
               size: 22,
-              color: _isStarred
-                  ? HakimiColors.starGold
-                  : HakimiColors.textSecondary,
+              color: _isStarred ? theme.accentTertiary : theme.textSecondary,
             ),
           ),
         ],

@@ -2,6 +2,10 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'app_theme_pack.dart';
+
+export 'app_theme_pack.dart';
+
 /// Restrained dark starry-sky color tokens for HakimiVocab.
 abstract final class HakimiColors {
   static const Color bgVoid = Color(0xFF070912);
@@ -31,52 +35,54 @@ abstract final class HakimiColors {
 
 /// Centralized Material 3 theme for HakimiVocab.
 abstract final class HakimiTheme {
-  static ThemeData get darkTheme {
+  static ThemeData get darkTheme => darkThemeFor(AppThemePacks.geminiStarry);
+
+  static ThemeData darkThemeFor(AppThemePack pack) {
     final base = ThemeData.dark(useMaterial3: true);
-    const colorScheme = ColorScheme.dark(
-      primary: HakimiColors.primaryPurple,
-      onPrimary: Color(0xFF120C29),
-      secondary: HakimiColors.starCyan,
-      onSecondary: Color(0xFF061A26),
-      tertiary: HakimiColors.starGold,
-      surface: HakimiColors.surfaceCard,
-      onSurface: HakimiColors.textPrimary,
-      outline: HakimiColors.borderSubtle,
+    final colorScheme = ColorScheme.dark(
+      primary: pack.accentPrimary,
+      onPrimary: pack.onAccentPrimary,
+      secondary: pack.accentSecondary,
+      onSecondary: pack.onAccentSecondary,
+      tertiary: pack.accentTertiary,
+      surface: pack.surfaceCard,
+      onSurface: pack.textPrimary,
+      outline: pack.borderSubtle,
     );
 
     return base.copyWith(
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: HakimiColors.bgVoid,
-      canvasColor: HakimiColors.bgDeep,
-      dividerColor: HakimiColors.borderSubtle,
-      appBarTheme: const AppBarTheme(
+      scaffoldBackgroundColor: pack.bgVoid,
+      canvasColor: pack.bgDeep,
+      dividerColor: pack.borderSubtle,
+      appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        foregroundColor: HakimiColors.textPrimary,
+        foregroundColor: pack.textPrimary,
         titleTextStyle: TextStyle(
-          color: HakimiColors.textPrimary,
+          color: pack.textPrimary,
           fontSize: 18,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.2,
         ),
       ),
       textTheme: base.textTheme.apply(
-        bodyColor: HakimiColors.textPrimary,
-        displayColor: HakimiColors.textPrimary,
+        bodyColor: pack.textPrimary,
+        displayColor: pack.textPrimary,
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: HakimiColors.surfaceElevated,
-        contentTextStyle: const TextStyle(
-          color: HakimiColors.textPrimary,
+        backgroundColor: pack.surfaceElevated,
+        contentTextStyle: TextStyle(
+          color: pack.textPrimary,
           fontSize: 13,
         ),
         behavior: SnackBarBehavior.floating,
         insetPadding: const EdgeInsets.fromLTRB(20, 0, 20, 88),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: HakimiColors.borderSubtle),
+          side: BorderSide(color: pack.borderSubtle),
         ),
       ),
     );
@@ -86,40 +92,37 @@ abstract final class HakimiTheme {
   static Color ambientPrimaryGlow({
     required DateTime now,
     required bool isCheckedIn,
+    AppThemePack pack = AppThemePacks.geminiStarry,
   }) {
     final hour = now.hour;
     if (isCheckedIn) {
-      // Subtle celestial amethyst-gold warmth after daily check-in.
-      return const Color(0xFF8B5CF6).withValues(alpha: 0.22);
+      return pack.ambientCheckedInGlow.withValues(alpha: 0.22);
     }
     if (hour >= 5 && hour < 11) {
-      // Dawn indigo-cyan whisper.
-      return const Color(0xFF60A5FA).withValues(alpha: 0.16);
+      return pack.ambientDawnGlow.withValues(alpha: 0.16);
     }
     if (hour >= 11 && hour < 17) {
-      // Clear zenith violet-blue.
-      return const Color(0xFF818CF8).withValues(alpha: 0.15);
+      return pack.ambientNoonGlow.withValues(alpha: 0.15);
     }
     if (hour >= 17 && hour < 21) {
-      // Twilight orchid glow.
-      return const Color(0xFFA855F7).withValues(alpha: 0.18);
+      return pack.ambientTwilightGlow.withValues(alpha: 0.18);
     }
-    // Deep midnight amethyst.
-    return const Color(0xFF6D28D9).withValues(alpha: 0.18);
+    return pack.ambientMidnightGlow.withValues(alpha: 0.18);
   }
 
   static Color ambientSecondaryGlow({
     required DateTime now,
     required bool isCheckedIn,
+    AppThemePack pack = AppThemePacks.geminiStarry,
   }) {
     if (isCheckedIn) {
-      return HakimiColors.starCyan.withValues(alpha: 0.12);
+      return pack.accentSecondary.withValues(alpha: 0.12);
     }
     final hour = now.hour;
     if (hour >= 17 && hour < 21) {
-      return const Color(0xFFF472B6).withValues(alpha: 0.08);
+      return pack.ambientTwilightSecondaryGlow.withValues(alpha: 0.08);
     }
-    return HakimiColors.starCyan.withValues(alpha: 0.09);
+    return pack.accentSecondary.withValues(alpha: 0.09);
   }
 }
 
@@ -139,30 +142,33 @@ class StarryNightBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final currentTime = now ?? DateTime.now();
     final primaryGlow = HakimiTheme.ambientPrimaryGlow(
       now: currentTime,
       isCheckedIn: isCheckedIn,
+      pack: theme,
     );
     final secondaryGlow = HakimiTheme.ambientSecondaryGlow(
       now: currentTime,
       isCheckedIn: isCheckedIn,
+      pack: theme,
     );
 
     return Stack(
       children: [
         Positioned.fill(
           child: DecoratedBox(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  HakimiColors.bgVoid,
-                  HakimiColors.bgDeep,
-                  HakimiColors.bgIndigo,
+                  theme.bgVoid,
+                  theme.bgDeep,
+                  theme.bgIndigo,
                 ],
-                stops: [0.0, 0.52, 1.0],
+                stops: const [0.0, 0.52, 1.0],
               ),
             ),
           ),
@@ -189,7 +195,7 @@ class StarryNightBackground extends StatelessWidget {
             ),
           ),
         ),
-        // Lower-left subtle cyan/starlight counterbalance glow.
+        // Lower-left subtle starlight counterbalance glow.
         Positioned(
           bottom: -120,
           left: -90,
@@ -212,10 +218,10 @@ class StarryNightBackground extends StatelessWidget {
           ),
         ),
         // Delicate static star field (very low density for calm minimalism).
-        const Positioned.fill(
+        Positioned.fill(
           child: IgnorePointer(
             child: CustomPaint(
-              painter: _MinimalStarFieldPainter(),
+              painter: _MinimalStarFieldPainter(starColor: theme.starFieldColor),
             ),
           ),
         ),
@@ -226,7 +232,9 @@ class StarryNightBackground extends StatelessWidget {
 }
 
 class _MinimalStarFieldPainter extends CustomPainter {
-  const _MinimalStarFieldPainter();
+  const _MinimalStarFieldPainter({required this.starColor});
+
+  final Color starColor;
 
   static const List<(double, double, double, double)> _stars = [
     (0.11, 0.08, 1.1, 0.35),
@@ -249,7 +257,7 @@ class _MinimalStarFieldPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..style = PaintingStyle.fill;
     for (final (nx, ny, radius, opacity) in _stars) {
-      paint.color = HakimiColors.softLavender.withValues(alpha: opacity);
+      paint.color = starColor.withValues(alpha: opacity);
       canvas.drawCircle(
         Offset(size.width * nx, size.height * ny),
         radius,
@@ -259,7 +267,9 @@ class _MinimalStarFieldPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _MinimalStarFieldPainter oldDelegate) {
+    return oldDelegate.starColor != starColor;
+  }
 }
 
 /// Clean translucent glass card surface used across HakimiVocab.
@@ -281,6 +291,7 @@ class StarryGlassCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     final radius = BorderRadius.circular(borderRadius);
     final decoration = BoxDecoration(
       borderRadius: radius,
@@ -289,18 +300,16 @@ class StarryGlassCard extends StatelessWidget {
         end: Alignment.bottomRight,
         colors: highlighted
             ? [
-                HakimiColors.surfaceElevated.withValues(alpha: 0.92),
-                HakimiColors.surfaceCard.withValues(alpha: 0.86),
+                theme.surfaceElevated.withValues(alpha: 0.92),
+                theme.surfaceCard.withValues(alpha: 0.86),
               ]
             : [
-                HakimiColors.surfaceCard.withValues(alpha: 0.88),
-                HakimiColors.bgDeep.withValues(alpha: 0.76),
+                theme.surfaceCard.withValues(alpha: 0.88),
+                theme.bgDeep.withValues(alpha: 0.76),
               ],
       ),
       border: Border.all(
-        color: highlighted
-            ? HakimiColors.borderHighlight
-            : HakimiColors.borderSubtle,
+        color: highlighted ? theme.borderHighlight : theme.borderSubtle,
         width: 1,
       ),
       boxShadow: [
@@ -328,8 +337,8 @@ class StarryGlassCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: radius,
-          splashColor: HakimiColors.primaryPurple.withValues(alpha: 0.12),
-          highlightColor: HakimiColors.primaryPurple.withValues(alpha: 0.06),
+          splashColor: theme.accentPrimary.withValues(alpha: 0.12),
+          highlightColor: theme.accentPrimary.withValues(alpha: 0.06),
           child: Padding(
             padding: padding,
             child: child,
@@ -415,6 +424,7 @@ class GeminiStarEmblem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
     return SizedBox(
       width: size,
       height: size,
@@ -422,6 +432,8 @@ class GeminiStarEmblem extends StatelessWidget {
         painter: _GeminiStarPainter(
           glowIntensity: glowIntensity,
           active: active,
+          starColors: theme.starEmblemColors,
+          glowColors: theme.starEmblemGlowColors,
         ),
       ),
     );
@@ -432,10 +444,14 @@ class _GeminiStarPainter extends CustomPainter {
   const _GeminiStarPainter({
     required this.glowIntensity,
     required this.active,
+    required this.starColors,
+    required this.glowColors,
   });
 
   final double glowIntensity;
   final bool active;
+  final List<Color> starColors;
+  final List<Color> glowColors;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -443,15 +459,21 @@ class _GeminiStarPainter extends CustomPainter {
     final r = math.min(size.width, size.height) * 0.46;
 
     if (active && glowIntensity > 0) {
+      final glow0 = glowColors.isNotEmpty
+          ? glowColors[0]
+          : const Color(0xFF8B5CF6);
+      final glow1 = glowColors.length > 1
+          ? glowColors[1]
+          : const Color(0xFF38BDF8);
+      final glow2 = glowColors.length > 2
+          ? glowColors[2]
+          : const Color(0xFFF472B6);
       final outerGlow = Paint()
         ..shader = RadialGradient(
           colors: [
-            const Color(0xFF8B5CF6)
-                .withValues(alpha: (0.48 * glowIntensity).clamp(0.0, 0.8)),
-            const Color(0xFF38BDF8)
-                .withValues(alpha: (0.24 * glowIntensity).clamp(0.0, 0.5)),
-            const Color(0xFFF472B6)
-                .withValues(alpha: (0.10 * glowIntensity).clamp(0.0, 0.25)),
+            glow0.withValues(alpha: (0.48 * glowIntensity).clamp(0.0, 0.8)),
+            glow1.withValues(alpha: (0.24 * glowIntensity).clamp(0.0, 0.5)),
+            glow2.withValues(alpha: (0.10 * glowIntensity).clamp(0.0, 0.25)),
             Colors.transparent,
           ],
           stops: const [0.0, 0.45, 0.72, 1.0],
@@ -466,12 +488,7 @@ class _GeminiStarPainter extends CustomPainter {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: active
-            ? const [
-                Color(0xFF38BDF8),
-                Color(0xFF8B5CF6),
-                Color(0xFFF472B6),
-                Color(0xFFFDE68A),
-              ]
+            ? starColors
             : const [
                 Color(0xFF707484),
                 Color(0xFF4A4D5A),
@@ -498,6 +515,8 @@ class _GeminiStarPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GeminiStarPainter oldDelegate) {
     return oldDelegate.glowIntensity != glowIntensity ||
-        oldDelegate.active != active;
+        oldDelegate.active != active ||
+        oldDelegate.starColors != starColors ||
+        oldDelegate.glowColors != glowColors;
   }
 }

@@ -71,6 +71,7 @@ flutter:
   assets:
     - assets/db/vocab.db
     - assets/images/
+    - assets/audio/
     - assets/videos/hakimi_intro.mp4
 
   fonts:
