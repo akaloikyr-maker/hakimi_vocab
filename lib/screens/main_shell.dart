@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_update_service.dart';
@@ -54,6 +56,9 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _syncHapticPreference();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_updateService.cleanupStaleUpdateApks());
+    });
   }
 
   Future<void> _syncHapticPreference() async {

@@ -13,6 +13,7 @@ import '../models/vocab_models.dart';
 import '../theme/app_theme_pack.dart';
 import '../utils/app_haptics.dart';
 import 'study_engine.dart';
+import 'study_session_persistence.dart';
 import 'user_data_backup.dart';
 
 /// Singleton database service managing:
@@ -1526,10 +1527,15 @@ class DatabaseHelper {
     return defaultBookId;
   }
 
-  /// Persists the currently active wordbook ID.
+  /// Persists the currently active wordbook ID and clears any active Learn
+  /// session snapshot bound to a previous wordbook.
   Future<void> setSelectedBookId(String bookId) async {
     final prefs = await SharedPreferences.getInstance();
+    final previous = prefs.getString(_prefSelectedBookId);
     await prefs.setString(_prefSelectedBookId, bookId);
+    if (previous != bookId) {
+      await StudySessionPersistence.clearLearnSnapshot(prefs: prefs);
+    }
   }
 
   /// Returns the user's persisted display nickname, defaulting to [defaultNickname].
@@ -1710,6 +1716,7 @@ class DatabaseHelper {
     });
 
     final prefs = await SharedPreferences.getInstance();
+    await StudySessionPersistence.clearAllSnapshots(prefs: prefs);
     await clearUserCachePreferences(prefs);
   }
 
@@ -1812,6 +1819,7 @@ class DatabaseHelper {
     });
 
     final prefs = await SharedPreferences.getInstance();
+    await StudySessionPersistence.clearAllSnapshots(prefs: prefs);
     await clearUserCachePreferences(prefs);
 
     final restoredPrefs = backup.preferences;

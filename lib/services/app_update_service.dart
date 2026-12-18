@@ -180,13 +180,104 @@ class AppUpdateService {
 
   bool _hasCompletedSilentCheck = false;
   bool _silentCheckInFlight = false;
+  bool _isDownloading = false;
 
   /// Resets session-level silent check state (for unit/widget tests).
   @visibleForTesting
   void resetSessionState() {
     _hasCompletedSilentCheck = false;
     _silentCheckInFlight = false;
+    _isDownloading = false;
     availableUpdateNotifier.value = null;
+  }
+
+  /// Removes leftover update APK files (`hakimi_vocab_update.apk`) and
+  /// unfinished temporary download artifacts from the temporary/cache
+  /// directory. All filesystem and platform errors are silently ignored.
+  ///
+  /// Returns the number of stale files deleted.
+  Future<int> cleanupStaleUpdateApks({
+    Future<Directory> Function()? tempDirectoryProvider,
+    Future<Directory?> Function()? cacheDirectoryProvider,
+  }) async {
+    if (_isDownloading) return 0;
+
+    final candidateDirs = <Directory>[];
+    final seenPaths = <String>{};
+
+    Future<void> collectDir(Future<Directory?> Function() provider) async {
+      try {
+        final dir = await provider();
+        if (dir == null) return;
+        final normalized = p.normalize(dir.path);
+        if (seenPaths.add(normalized)) {
+          candidateDirs.add(dir);
+        }
+      } catch (_) {
+        // Silently ignore unavailable platform directories.
+      }
+    }
+
+    if (tempDirectoryProvider != null || cacheDirectoryProvider != null) {
+      if (tempDirectoryProvider != null) {
+        await collectDir(tempDirectoryProvider);
+      }
+      if (cacheDirectoryProvider != null) {
+        await collectDir(cacheDirectoryProvider);
+      }
+    } else {
+      await collectDir(getTemporaryDirectory);
+      await collectDir(getApplicationCacheDirectory);
+    }
+
+    var deletedCount = 0;
+    const directTargets = <String>[
+      updateApkFileName,
+      '$updateApkFileName.part',
+      '$updateApkFileName.tmp',
+    ];
+
+    for (final dir in candidateDirs) {
+      try {
+        if (!await dir.exists()) continue;
+
+        final deletedPaths = <String>{};
+        for (final fileName in directTargets) {
+          final targetPath = p.join(dir.path, fileName);
+          if (await _safeDeleteWithResult(targetPath)) {
+            deletedPaths.add(p.normalize(targetPath));
+            deletedCount++;
+          }
+        }
+
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          final normalizedPath = p.normalize(entity.path);
+          if (deletedPaths.contains(normalizedPath)) continue;
+          final baseName = p.basename(entity.path).toLowerCase();
+          if (_isStaleUpdateArtifactName(baseName)) {
+            if (await _safeDeleteWithResult(entity.path)) {
+              deletedPaths.add(normalizedPath);
+              deletedCount++;
+            }
+          }
+        }
+      } catch (_) {
+        // Best-effort cleanup only; never interrupt app startup.
+      }
+    }
+
+    return deletedCount;
+  }
+
+  static bool _isStaleUpdateArtifactName(String lowerBaseName) {
+    final lowerTarget = updateApkFileName.toLowerCase();
+    return lowerBaseName == lowerTarget ||
+        lowerBaseName.startsWith('$lowerTarget.') ||
+        (lowerBaseName.startsWith('hakimi_vocab_update') &&
+            (lowerBaseName.endsWith('.apk') ||
+                lowerBaseName.endsWith('.part') ||
+                lowerBaseName.endsWith('.tmp')));
   }
 
   /// Reads the currently installed app version and build number via `package_info_plus`.
@@ -528,57 +619,67 @@ class AppUpdateService {
     final targetPath = p.join(tempDir.path, updateApkFileName);
     final partPath = '$targetPath.part';
 
-    Object? lastError;
-    for (var i = 0; i < candidates.length; i++) {
-      if (cancelToken?.isCancelled ?? false) {
-        throw const UpdateDownloadCancelledException();
-      }
-
-      final url = candidates[i];
-      final isMirrorAttempt =
-          route == UpdateDownloadRoute.accelerated && i < candidates.length - 1;
-      final isFallbackDirect =
-          route == UpdateDownloadRoute.accelerated && i > 0;
-
-      onProgress?.call(
-        UpdateDownloadProgress(
-          receivedBytes: 0,
-          totalBytes: release.apkSizeBytes > 0 ? release.apkSizeBytes : null,
-          statusText: isFallbackDirect
-              ? '加速节点不可用，已自动回退 GitHub 直链...'
-              : (isMirrorAttempt ? '正在连接国内加速节点...' : '正在连接 GitHub 直链...'),
-        ),
-      );
-
-      try {
-        final file = await _streamDownloadToFile(
-          url: url,
-          partPath: partPath,
-          targetPath: targetPath,
-          expectedSizeBytes:
-              release.apkSizeBytes > 0 ? release.apkSizeBytes : null,
-          statusLabel: isFallbackDirect
-              ? 'GitHub 直链下载中...'
-              : (isMirrorAttempt ? '加速线路下载中...' : 'GitHub 直链下载中...'),
-          cancelToken: cancelToken,
-          onProgress: onProgress,
-        );
-        return file;
-      } on UpdateDownloadCancelledException {
-        await _safeDelete(partPath);
-        rethrow;
-      } catch (error) {
-        await _safeDelete(partPath);
-        lastError = error;
+    _isDownloading = true;
+    try {
+      Object? lastError;
+      for (var i = 0; i < candidates.length; i++) {
         if (cancelToken?.isCancelled ?? false) {
           throw const UpdateDownloadCancelledException();
         }
-      }
-    }
 
-    throw Exception(
-      lastError != null ? '下载安装包失败：$lastError' : '下载安装包失败，请切换路线或复制链接',
-    );
+        final url = candidates[i];
+        final isMirrorAttempt = route == UpdateDownloadRoute.accelerated &&
+            i < candidates.length - 1;
+        final isFallbackDirect =
+            route == UpdateDownloadRoute.accelerated && i > 0;
+
+        onProgress?.call(
+          UpdateDownloadProgress(
+            receivedBytes: 0,
+            totalBytes:
+                release.apkSizeBytes > 0 ? release.apkSizeBytes : null,
+            statusText: isFallbackDirect
+                ? '加速节点不可用，已自动回退 GitHub 直链...'
+                : (isMirrorAttempt
+                    ? '正在连接国内加速节点...'
+                    : '正在连接 GitHub 直链...'),
+          ),
+        );
+
+        try {
+          final file = await _streamDownloadToFile(
+            url: url,
+            partPath: partPath,
+            targetPath: targetPath,
+            expectedSizeBytes:
+                release.apkSizeBytes > 0 ? release.apkSizeBytes : null,
+            statusLabel: isFallbackDirect
+                ? 'GitHub 直链下载中...'
+                : (isMirrorAttempt ? '加速线路下载中...' : 'GitHub 直链下载中...'),
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          );
+          return file;
+        } on UpdateDownloadCancelledException {
+          await _safeDelete(partPath);
+          rethrow;
+        } catch (error) {
+          await _safeDelete(partPath);
+          lastError = error;
+          if (cancelToken?.isCancelled ?? false) {
+            throw const UpdateDownloadCancelledException();
+          }
+        }
+      }
+
+      throw Exception(
+        lastError != null
+            ? '下载安装包失败：$lastError'
+            : '下载安装包失败，请切换路线或复制链接',
+      );
+    } finally {
+      _isDownloading = false;
+    }
   }
 
   Future<File> _streamDownloadToFile({
@@ -725,12 +826,18 @@ class AppUpdateService {
   }
 
   Future<void> _safeDelete(String path) async {
+    await _safeDeleteWithResult(path);
+  }
+
+  Future<bool> _safeDeleteWithResult(String path) async {
     try {
       final file = File(path);
       if (await file.exists()) {
         await file.delete();
+        return true;
       }
     } catch (_) {}
+    return false;
   }
 
   /// Launches the system package installer for the downloaded APK using `open_filex`.

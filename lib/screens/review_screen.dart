@@ -7,6 +7,7 @@ import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
+import '../services/study_session_persistence.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -52,7 +53,8 @@ class ReviewScreen extends StatefulWidget {
   State<ReviewScreen> createState() => _ReviewScreenState();
 }
 
-class _ReviewScreenState extends State<ReviewScreen> {
+class _ReviewScreenState extends State<ReviewScreen>
+    with WidgetsBindingObserver {
   bool _loading = true;
   String? _errorMessage;
 
@@ -60,6 +62,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   List<WordEntry> _distractorPool = const [];
   List<QuizOption> _currentOptions = const [];
 
+  String _bookId = '';
   int _deferredCount = 0;
   int _reviewedTodayCount = 0;
   int _streakDays = 0;
@@ -70,6 +73,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
   bool _togglingStar = false;
   bool _persistingStep = false;
   bool _navigatingChild = false;
+  bool _hasSessionProgress = false;
 
   int? _selectedOptionIndex;
   bool? _selectedOptionCorrect;
@@ -82,17 +86,30 @@ class _ReviewScreenState extends State<ReviewScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadSession();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _choiceTimer?.cancel();
+    _stopWordAudio();
+    _persistSessionSnapshot();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _persistSessionSnapshot();
+    }
   }
 
   Future<void> _loadSession() async {
     _choiceTimer?.cancel();
+    _stopWordAudio();
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -100,6 +117,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       _selectedOptionIndex = null;
       _selectedOptionCorrect = null;
       _lastCompletedWord = null;
+      _hasSessionProgress = false;
     });
 
     try {
@@ -118,8 +136,33 @@ class _ReviewScreenState extends State<ReviewScreen> {
         now: widget.now,
       );
 
-      final wordIds =
-          batch.items.map((item) => item.word.id).toList(growable: false);
+      final preloadedWords = <int, WordEntry>{
+        for (final w in batch.fallbackDistractorPool) w.id: w,
+        for (final item in batch.items) item.word.id: item.word,
+      };
+      final preloadedProgress = <int, WordProgress>{
+        for (final item in batch.items) item.word.id: item.progress,
+      };
+
+      final restoredEngine = await StudySessionPersistence.loadReviewSession(
+        repository: widget.repository,
+        bookId: dashboard.currentBook.id,
+        now: widget.now,
+        preloadedWords: preloadedWords,
+        preloadedProgress: preloadedProgress,
+        random: widget.random,
+      );
+
+      final engine = restoredEngine ??
+          ReviewSessionEngine(
+            items: batch.items,
+            random: widget.random,
+          );
+
+      final wordIds = engine.pendingQueue
+          .map((item) => item.word.id)
+          .toSet()
+          .toList(growable: false);
       final starred = wordIds.isEmpty
           ? <int>{}
           : await widget.repository.getNotebookWordIds(wordIds);
@@ -129,14 +172,23 @@ class _ReviewScreenState extends State<ReviewScreen> {
       final mergedPool = <WordEntry>[
         ...batch.fallbackDistractorPool,
         ...batch.items.map((e) => e.word),
+        if (restoredEngine != null) ...[
+          for (final item in restoredEngine.pendingQueue) item.word,
+          ...restoredEngine.completedWords,
+        ],
       ];
 
-      final engine = ReviewSessionEngine(
-        items: batch.items,
-        random: widget.random,
-      );
+      WordEntry? restoredLastWord;
+      if (restoredEngine != null) {
+        if (restoredEngine.completedWords.isNotEmpty) {
+          restoredLastWord = restoredEngine.completedWords.last;
+        } else if (restoredEngine.slashedWords.isNotEmpty) {
+          restoredLastWord = restoredEngine.slashedWords.last;
+        }
+      }
 
       setState(() {
+        _bookId = dashboard.currentBook.id;
         _deferredCount = batch.deferredCount;
         _reviewedTodayCount = batch.reviewedTodayCount;
         _streakDays = dashboard.checkedInStreak;
@@ -145,6 +197,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
         _starredWordIds
           ..clear()
           ..addAll(starred);
+        _lastCompletedWord = restoredLastWord;
+        _hasSessionProgress = restoredEngine != null;
         _distractorPool = mergedPool;
         _engine = engine;
         _loading = false;
@@ -207,6 +261,44 @@ class _ReviewScreenState extends State<ReviewScreen> {
         isUs: AudioManager.isUsFromLanguage(language),
       );
     }
+  }
+
+  void _autoPlayDetailWord(WordEntry word) {
+    final trimmed = word.word.trim();
+    if (trimmed.isEmpty) return;
+    if (widget.onSpeak != null) {
+      unawaited(widget.onSpeak!(trimmed, language: _accent.ttsLanguage));
+    } else {
+      unawaited(
+        AudioManager.instance.playWordAudio(
+          trimmed,
+          isUs: _accent == PronunciationAccent.us,
+        ),
+      );
+    }
+  }
+
+  void _stopWordAudio() {
+    if (widget.onSpeak == null) {
+      unawaited(AudioManager.instance.stopWordAudio());
+    }
+  }
+
+  void _persistSessionSnapshot() {
+    final engine = _engine;
+    if (_loading || engine == null) return;
+    if (engine.isFinished || engine.pendingQueue.isEmpty) {
+      unawaited(StudySessionPersistence.clearReviewSnapshot());
+      return;
+    }
+    if (!_hasSessionProgress) return;
+    unawaited(
+      StudySessionPersistence.saveReviewSession(
+        engine: engine,
+        bookId: _bookId.isNotEmpty ? _bookId : null,
+        now: widget.now,
+      ),
+    );
   }
 
   Future<void> _handleAccentChanged(PronunciationAccent nextAccent) async {
@@ -286,11 +378,13 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }
 
     _choiceTimer?.cancel();
+    _stopWordAudio();
     _persistingStep = true;
     AppHaptics.lightImpact();
 
     try {
       final outcome = engine.skipCurrentAsMastered();
+      _hasSessionProgress = true;
       await widget.repository.markWordMastered(
         outcome.word.id,
         now: widget.now,
@@ -300,6 +394,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       if (!mounted) return;
 
       if (engine.isFinished) {
+        unawaited(StudySessionPersistence.clearReviewSnapshot());
         setState(() {
           _currentOptions = const [];
           _selectedOptionIndex = null;
@@ -307,6 +402,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
         });
         await _refreshSummaryStats();
       } else {
+        _persistSessionSnapshot();
         _prepareOptionsForCurrentItem();
       }
     } finally {
@@ -352,11 +448,15 @@ class _ReviewScreenState extends State<ReviewScreen> {
         _lastCompletedWord = stepOutcome.word;
       }
 
+      _hasSessionProgress = true;
+      _persistSessionSnapshot();
+
       if (!mounted) return;
       setState(() {
         _detailStatusText = statusText;
         _detailStatusColor = statusColor;
       });
+      _autoPlayDetailWord(stepOutcome.word);
     } finally {
       _persistingStep = false;
     }
@@ -429,6 +529,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     _choiceTimer = Timer(delay, () {
       if (!mounted) return;
       final outcome = engine.submitRescueChoiceAnswer(selected);
+      _hasSessionProgress = true;
       final (statusText, statusColor) = _formatRescueStatus(outcome);
       setState(() {
         _selectedOptionIndex = null;
@@ -436,6 +537,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
         _detailStatusText = statusText;
         _detailStatusColor = statusColor;
       });
+      _persistSessionSnapshot();
+      _autoPlayDetailWord(outcome.word);
     });
   }
 
@@ -450,6 +553,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     AppHaptics.selectionClick();
     _choiceTimer?.cancel();
     final outcome = engine.submitRescueRevealAnswer();
+    _hasSessionProgress = true;
     final (statusText, statusColor) = _formatRescueStatus(outcome);
     setState(() {
       _selectedOptionIndex = null;
@@ -457,24 +561,30 @@ class _ReviewScreenState extends State<ReviewScreen> {
       _detailStatusText = statusText;
       _detailStatusColor = statusColor;
     });
+    _persistSessionSnapshot();
+    _autoPlayDetailWord(outcome.word);
   }
 
   Future<void> _handleAdvanceFromDetail() async {
     final engine = _engine;
     if (engine == null || !engine.showingDetail || _persistingStep) return;
 
+    _stopWordAudio();
     AppHaptics.selectionClick();
     engine.advanceFromDetail();
+    _hasSessionProgress = true;
     setState(() {
       _detailStatusText = null;
     });
 
     if (engine.isFinished) {
+      unawaited(StudySessionPersistence.clearReviewSnapshot());
       setState(() {
         _currentOptions = const [];
       });
       await _refreshSummaryStats();
     } else {
+      _persistSessionSnapshot();
       _prepareOptionsForCurrentItem();
     }
   }
@@ -572,7 +682,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
                 children: [
                   StudyTopBar(
                     backButtonKey: const Key('review_back_btn'),
-                    onBack: () => Navigator.of(context).pop(),
+                    onBack: () {
+                      _stopWordAudio();
+                      _persistSessionSnapshot();
+                      Navigator.of(context).pop();
+                    },
                     progressTextKey: const Key('review_progress_text'),
                     progressText: (!_loading && hasSession && !isShowingSummary)
                         ? '${engine.completedWordCount}/${engine.totalInitialWords}'

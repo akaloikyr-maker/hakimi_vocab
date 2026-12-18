@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
+import '../services/study_session_persistence.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 
@@ -199,6 +200,7 @@ class _BooksScreenState extends State<BooksScreen> {
   Future<void> _selectBook(VocabBook book) async {
     if (book.id == _selectedBookId) return;
     await widget.repository.selectBook(book.id);
+    await StudySessionPersistence.clearLearnSnapshot();
     if (!mounted) return;
     setState(() {
       _selectedBookId = book.id;

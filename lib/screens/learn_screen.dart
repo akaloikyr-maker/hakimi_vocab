@@ -7,6 +7,7 @@ import '../models/user_data_models.dart';
 import '../models/vocab_models.dart';
 import '../services/audio_manager.dart';
 import '../services/study_engine.dart';
+import '../services/study_session_persistence.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
@@ -53,7 +54,7 @@ class LearnScreen extends StatefulWidget {
   State<LearnScreen> createState() => _LearnScreenState();
 }
 
-class _LearnScreenState extends State<LearnScreen> {
+class _LearnScreenState extends State<LearnScreen> with WidgetsBindingObserver {
   bool _loading = true;
   String? _errorMessage;
 
@@ -75,6 +76,7 @@ class _LearnScreenState extends State<LearnScreen> {
   bool _togglingStar = false;
   bool _persistingStep = false;
   bool _navigatingChild = false;
+  bool _hasSessionProgress = false;
 
   int? _selectedOptionIndex;
   bool? _selectedOptionCorrect;
@@ -85,23 +87,41 @@ class _LearnScreenState extends State<LearnScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadSession();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _choiceTimer?.cancel();
+    _stopWordAudio();
+    _persistSessionSnapshot();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _persistSessionSnapshot();
+    }
   }
 
   Future<void> _loadSession({int? overrideGoal}) async {
     _choiceTimer?.cancel();
+    _stopWordAudio();
+    if (overrideGoal != null) {
+      await StudySessionPersistence.clearLearnSnapshot();
+    }
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _errorMessage = null;
       _selectedOptionIndex = null;
       _selectedOptionCorrect = null;
       _lastCompletedWord = null;
+      _hasSessionProgress = false;
       _persistedCompletedWordIds.clear();
     });
 
@@ -111,28 +131,106 @@ class _LearnScreenState extends State<LearnScreen> {
         widget.repository.getPronunciationAccent(),
         widget.repository.getShowCatTree(),
       ]);
-      final dashboard = results[0] as HomeDashboardData;
+      var dashboard = results[0] as HomeDashboardData;
       final accent = results[1] as PronunciationAccent;
       final showCatTree = results[2] as bool;
 
       final targetGoal = overrideGoal ?? dashboard.dailyNewGoal;
-      final batch = await widget.repository.fetchTodayLearnQueue(
+      var batch = await widget.repository.fetchTodayLearnQueue(
         dashboard.currentBook.id,
         targetGoal,
         now: widget.now,
       );
 
-      final wordIds = batch.words.map((w) => w.id).toList(growable: false);
+      LearnSessionEngine? restoredEngine;
+      var restoredLastWord = _lastCompletedWord;
+      final restoredPersistedIds = <int>{};
+
+      if (overrideGoal == null) {
+        final preloadedWords = <int, WordEntry>{
+          for (final w in batch.fallbackDistractorPool) w.id: w,
+          for (final w in batch.words) w.id: w,
+        };
+        final restored = await StudySessionPersistence.loadLearnSession(
+          repository: widget.repository,
+          bookId: dashboard.currentBook.id,
+          now: widget.now,
+          preloadedWords: preloadedWords,
+          random: widget.random,
+        );
+
+        if (restored != null) {
+          var committedPending = false;
+          for (final wordId in restored.pendingCommitWordIds) {
+            final existing = await widget.repository.getWordProgress(wordId);
+            if (existing == null ||
+                existing.status == WordLearningStatus.unlearned) {
+              await widget.repository.completeNewWordLearn(
+                wordId,
+                now: widget.now,
+              );
+              committedPending = true;
+            }
+            restoredPersistedIds.add(wordId);
+          }
+
+          if (committedPending) {
+            widget.onDataMutated?.call();
+            dashboard = await widget.repository.loadHomeDashboard();
+            batch = await widget.repository.fetchTodayLearnQueue(
+              dashboard.currentBook.id,
+              targetGoal,
+              now: widget.now,
+            );
+          }
+
+          if (restored.engine != null) {
+            restoredEngine = restored.engine;
+            for (final w in restoredEngine!.completedWords) {
+              restoredPersistedIds.add(w.id);
+            }
+            if (restoredEngine.completedWords.isNotEmpty) {
+              restoredLastWord = restoredEngine.completedWords.last;
+            } else if (restoredEngine.masteredWords.isNotEmpty) {
+              restoredLastWord = restoredEngine.masteredWords.last;
+            }
+            if (restored.pendingCommitWordIds.isNotEmpty) {
+              await StudySessionPersistence.saveLearnSession(
+                engine: restoredEngine,
+                bookId: dashboard.currentBook.id,
+                now: widget.now,
+              );
+            }
+          } else {
+            await StudySessionPersistence.clearLearnSnapshot();
+          }
+        }
+      }
+
+      final engine = restoredEngine ??
+          LearnSessionEngine(
+            words: batch.words,
+            random: widget.random,
+          );
+
+      final mergedDistractorPool = <WordEntry>[
+        ...batch.fallbackDistractorPool,
+        if (restoredEngine != null) ...[
+          for (final item in restoredEngine.pendingQueue) item.word,
+          ...restoredEngine.completedWords,
+          ...restoredEngine.masteredWords,
+        ],
+      ];
+
+      final wordIds = engine.pendingQueue
+          .map((item) => item.word.id)
+          .toSet()
+          .toList(growable: false);
       final starred = wordIds.isEmpty
           ? <int>{}
           : await widget.repository.getNotebookWordIds(wordIds);
 
       if (!mounted) return;
-
-      final engine = LearnSessionEngine(
-        words: batch.words,
-        random: widget.random,
-      );
 
       setState(() {
         _bookId = dashboard.currentBook.id;
@@ -146,7 +244,12 @@ class _LearnScreenState extends State<LearnScreen> {
         _starredWordIds
           ..clear()
           ..addAll(starred);
-        _distractorPool = batch.fallbackDistractorPool;
+        _persistedCompletedWordIds
+          ..clear()
+          ..addAll(restoredPersistedIds);
+        _lastCompletedWord = restoredLastWord;
+        _hasSessionProgress = restoredEngine != null;
+        _distractorPool = mergedDistractorPool;
         _engine = engine;
         _loading = false;
       });
@@ -218,6 +321,52 @@ class _LearnScreenState extends State<LearnScreen> {
     }
   }
 
+  void _autoPlayDetailWord(WordEntry word) {
+    final trimmed = word.word.trim();
+    if (trimmed.isEmpty) return;
+    if (widget.onSpeak != null) {
+      unawaited(widget.onSpeak!(trimmed, language: _accent.ttsLanguage));
+    } else {
+      unawaited(
+        AudioManager.instance.playWordAudio(
+          trimmed,
+          isUs: _accent == PronunciationAccent.us,
+        ),
+      );
+    }
+  }
+
+  void _stopWordAudio() {
+    if (widget.onSpeak == null) {
+      unawaited(AudioManager.instance.stopWordAudio());
+    }
+  }
+
+  void _persistSessionSnapshot() {
+    final engine = _engine;
+    if (_loading || engine == null || _bookId.isEmpty) return;
+    if (engine.isFinished) {
+      unawaited(StudySessionPersistence.clearLearnSnapshot());
+      return;
+    }
+    if (!_hasSessionProgress) return;
+    final detail = engine.activeDetail;
+    final pendingCommitWordIds = <int>[
+      if (detail != null &&
+          detail.wordCompleted &&
+          !_persistedCompletedWordIds.contains(detail.word.id))
+        detail.word.id,
+    ];
+    unawaited(
+      StudySessionPersistence.saveLearnSession(
+        engine: engine,
+        bookId: _bookId,
+        now: widget.now,
+        pendingCommitWordIds: pendingCommitWordIds,
+      ),
+    );
+  }
+
   Future<void> _handleAccentChanged(PronunciationAccent nextAccent) async {
     if (_accent == nextAccent) return;
     AppHaptics.selectionClick();
@@ -275,9 +424,11 @@ class _LearnScreenState extends State<LearnScreen> {
 
   Future<void> _handleBackPressed() async {
     if (_persistingStep) return;
+    _stopWordAudio();
     _persistingStep = true;
     try {
       await _commitPendingCompletionIfNeeded();
+      _persistSessionSnapshot();
     } finally {
       _persistingStep = false;
     }
@@ -319,11 +470,13 @@ class _LearnScreenState extends State<LearnScreen> {
     }
 
     _choiceTimer?.cancel();
+    _stopWordAudio();
     _persistingStep = true;
     AppHaptics.lightImpact();
 
     try {
       final outcome = engine.skipCurrentAsMastered();
+      _hasSessionProgress = true;
       await widget.repository.markWordMastered(
         outcome.word.id,
         now: widget.now,
@@ -334,6 +487,7 @@ class _LearnScreenState extends State<LearnScreen> {
       if (!mounted) return;
 
       if (engine.isFinished) {
+        unawaited(StudySessionPersistence.clearLearnSnapshot());
         setState(() {
           _currentOptions = const [];
           _selectedOptionIndex = null;
@@ -341,6 +495,7 @@ class _LearnScreenState extends State<LearnScreen> {
         });
         await _refreshSummaryStats();
       } else {
+        _persistSessionSnapshot();
         _prepareOptionsForCurrentItem();
       }
     } finally {
@@ -373,11 +528,14 @@ class _LearnScreenState extends State<LearnScreen> {
     _choiceTimer?.cancel();
     _choiceTimer = Timer(delay, () {
       if (!mounted) return;
-      engine.submitChoiceAnswer(selected);
+      final outcome = engine.submitChoiceAnswer(selected);
+      _hasSessionProgress = true;
       setState(() {
         _selectedOptionIndex = null;
         _selectedOptionCorrect = null;
       });
+      _persistSessionSnapshot();
+      _autoPlayDetailWord(outcome.word);
     });
   }
 
@@ -391,19 +549,25 @@ class _LearnScreenState extends State<LearnScreen> {
     }
     AppHaptics.selectionClick();
     _choiceTimer?.cancel();
-    engine.submitRevealAnswer();
+    final outcome = engine.submitRevealAnswer();
+    _hasSessionProgress = true;
     setState(() {
       _selectedOptionIndex = null;
       _selectedOptionCorrect = null;
     });
+    _persistSessionSnapshot();
+    _autoPlayDetailWord(outcome.word);
   }
 
   void _handleRecallJudgment({required bool recognized}) {
     final engine = _engine;
     if (engine == null || engine.showingDetail || _persistingStep) return;
     AppHaptics.selectionClick();
-    engine.submitRecallJudgment(recognized: recognized);
+    final outcome = engine.submitRecallJudgment(recognized: recognized);
+    _hasSessionProgress = true;
     setState(() {});
+    _persistSessionSnapshot();
+    _autoPlayDetailWord(outcome.word);
   }
 
   void _handleUndoLastPassAsWrong() {
@@ -411,21 +575,26 @@ class _LearnScreenState extends State<LearnScreen> {
     if (engine == null || !engine.canUndoAsWrong || _persistingStep) return;
     AppHaptics.selectionClick();
     engine.undoLastPassAsWrong();
+    _hasSessionProgress = true;
     setState(() {});
+    _persistSessionSnapshot();
   }
 
   Future<void> _handleAdvanceFromDetail() async {
     final engine = _engine;
     if (engine == null || !engine.showingDetail || _persistingStep) return;
 
+    _stopWordAudio();
     _persistingStep = true;
     AppHaptics.selectionClick();
     try {
       await _commitPendingCompletionIfNeeded();
       engine.advanceFromDetail();
+      _hasSessionProgress = true;
       if (!mounted) return;
 
       if (engine.isFinished) {
+        unawaited(StudySessionPersistence.clearLearnSnapshot());
         setState(() {
           _currentOptions = const [];
           _selectedOptionIndex = null;
@@ -433,6 +602,7 @@ class _LearnScreenState extends State<LearnScreen> {
         });
         await _refreshSummaryStats();
       } else {
+        _persistSessionSnapshot();
         _prepareOptionsForCurrentItem();
       }
     } finally {

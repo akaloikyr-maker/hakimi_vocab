@@ -16,6 +16,15 @@ enum ReviewRating {
   const ReviewRating(this.label);
 
   final String label;
+
+  static ReviewRating? fromName(String? raw) {
+    return switch (raw?.trim()) {
+      'know' => ReviewRating.know,
+      'vague' => ReviewRating.vague,
+      'forgot' => ReviewRating.forgot,
+      _ => null,
+    };
+  }
 }
 
 /// Result of applying [SpacedRepetitionScheduler.scheduleReview] to a word.
@@ -368,6 +377,15 @@ enum LearnStage {
         LearnStage.stage2 => LearnStage.stage3,
         LearnStage.stage3 => null,
       };
+
+  static LearnStage? fromName(String? raw) {
+    return switch (raw?.trim()) {
+      'stage1' => LearnStage.stage1,
+      'stage2' => LearnStage.stage2,
+      'stage3' => LearnStage.stage3,
+      _ => null,
+    };
+  }
 }
 
 /// Source kind of the English-only context prompt displayed in [LearnStage.stage2].
@@ -444,6 +462,13 @@ class LearnQueueItem {
       lastAttemptFailed: lastAttemptFailed ?? this.lastAttemptFailed,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'wordId': word.id,
+        'stage': stage.name,
+        'mistakeCount': mistakeCount,
+        'lastAttemptFailed': lastAttemptFailed,
+      };
 }
 
 /// Snapshot of the mandatory detail-view state inside [LearnSessionEngine].
@@ -549,6 +574,28 @@ class LearnSessionEngine {
         _queue = words
             .map((word) => LearnQueueItem(word: word))
             .toList(growable: true);
+
+  LearnSessionEngine._restored({
+    required int totalInitialWords,
+    required List<LearnQueueItem> queue,
+    required List<WordEntry> completedWords,
+    required List<WordEntry> masteredWords,
+    required int totalMistakeCount,
+    this.onWordCompleted,
+    this.onWordCompletionReverted,
+    this.onWordMastered,
+    this.minInterleaveGap = 6,
+    this.maxInterleaveGap = 7,
+    math.Random? random,
+  })  : assert(minInterleaveGap >= 1),
+        assert(maxInterleaveGap >= minInterleaveGap),
+        _random = random ?? math.Random(),
+        _totalInitialWords = totalInitialWords < 0 ? 0 : totalInitialWords,
+        _queue = List<LearnQueueItem>.of(queue),
+        _totalMistakeCount = totalMistakeCount < 0 ? 0 : totalMistakeCount {
+    _completedWords.addAll(completedWords);
+    _masteredWords.addAll(masteredWords);
+  }
 
   /// Callback invoked when a word clears [LearnStage.stage3].
   final void Function(WordEntry word)? onWordCompleted;
@@ -880,6 +927,152 @@ class LearnSessionEngine {
       canUndoAsWrong: false,
     );
   }
+
+  /// Serializes the active learning session state (queue order, per-word stage,
+  /// completed/mastered word IDs, mistake count, optional [bookId] and [dateKey]).
+  ///
+  /// Because every interaction immediately updates `_queue` and `_completedWords`,
+  /// calling [toJson] even while [showingDetail] is `true` captures the post-answer
+  /// progression cleanly so app restarts never roll back a cleared stage.
+  Map<String, dynamic> toJson({
+    String? bookId,
+    String? dateKey,
+    List<int> pendingCommitWordIds = const [],
+  }) {
+    return <String, dynamic>{
+      'version': 1,
+      'bookId': ?bookId,
+      'dateKey': ?dateKey,
+      'totalInitialWords': _totalInitialWords,
+      'totalMistakeCount': _totalMistakeCount,
+      'queue': _queue.map((item) => item.toJson()).toList(growable: false),
+      'completedWordIds':
+          _completedWords.map((w) => w.id).toList(growable: false),
+      'masteredWordIds':
+          _masteredWords.map((w) => w.id).toList(growable: false),
+      'completedWordCount': _completedWords.length,
+      'finishedWordCount': finishedWordCount,
+      if (pendingCommitWordIds.isNotEmpty)
+        'pendingCommitWordIds': List<int>.unmodifiable(pendingCommitWordIds),
+    };
+  }
+
+  /// Collects all unique `wordId`s referenced by a serialized Learn snapshot
+  /// so callers can batch-resolve [WordEntry] objects from storage.
+  static Set<int> extractWordIdsFromJson(Map<String, dynamic> json) {
+    final ids = <int>{};
+    final rawQueue = json['queue'];
+    if (rawQueue is List) {
+      for (final rawItem in rawQueue) {
+        if (rawItem is Map) {
+          final id = _parseJsonInt(rawItem['wordId']);
+          if (id != null) ids.add(id);
+        }
+      }
+    }
+    for (final key in const [
+      'completedWordIds',
+      'masteredWordIds',
+      'pendingCommitWordIds',
+    ]) {
+      final rawList = json[key];
+      if (rawList is List) {
+        for (final entry in rawList) {
+          final id = _parseJsonInt(entry);
+          if (id != null) ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  /// Restores a [LearnSessionEngine] from [json] using pre-resolved [wordsById].
+  ///
+  /// Returns `null` if the payload is malformed, fails [expectedBookId] or
+  /// [expectedDateKey] validation, has an empty queue (unless [allowEmptyQueue]
+  /// is `true`), or references any word missing from [wordsById].
+  static LearnSessionEngine? fromJson(
+    Map<String, dynamic> json, {
+    required Map<int, WordEntry> wordsById,
+    String? expectedBookId,
+    String? expectedDateKey,
+    bool allowEmptyQueue = false,
+    void Function(WordEntry word)? onWordCompleted,
+    void Function(WordEntry word)? onWordCompletionReverted,
+    void Function(WordEntry word)? onWordMastered,
+    int minInterleaveGap = 6,
+    int maxInterleaveGap = 7,
+    math.Random? random,
+  }) {
+    if (expectedDateKey != null) {
+      final storedDate = (json['dateKey'] as String?)?.trim() ?? '';
+      if (storedDate != expectedDateKey) return null;
+    }
+    if (expectedBookId != null) {
+      final storedBook = (json['bookId'] as String?)?.trim() ?? '';
+      if (storedBook != expectedBookId) return null;
+    }
+
+    final rawQueue = json['queue'];
+    if (rawQueue is! List) return null;
+
+    final restoredQueue = <LearnQueueItem>[];
+    for (final rawItem in rawQueue) {
+      if (rawItem is! Map) return null;
+      final wordId = _parseJsonInt(rawItem['wordId']);
+      final stage = LearnStage.fromName(rawItem['stage'] as String?);
+      if (wordId == null || stage == null) return null;
+      final word = wordsById[wordId];
+      if (word == null) return null;
+      final mistakeCount = math.max(0, _parseJsonInt(rawItem['mistakeCount']) ?? 0);
+      final lastFailed = rawItem['lastAttemptFailed'] == true;
+      restoredQueue.add(
+        LearnQueueItem(
+          word: word,
+          stage: stage,
+          mistakeCount: mistakeCount,
+          lastAttemptFailed: lastFailed,
+        ),
+      );
+    }
+
+    if (!allowEmptyQueue && restoredQueue.isEmpty) {
+      return null;
+    }
+
+    final completedWords = _resolveWordListFromJson(
+      json['completedWordIds'],
+      wordsById,
+    );
+    final masteredWords = _resolveWordListFromJson(
+      json['masteredWordIds'],
+      wordsById,
+    );
+    if (completedWords == null || masteredWords == null) {
+      return null;
+    }
+
+    final minInitial =
+        restoredQueue.length + completedWords.length + masteredWords.length;
+    final parsedInitial = _parseJsonInt(json['totalInitialWords']) ?? minInitial;
+    final totalInitialWords = math.max(parsedInitial, minInitial);
+    final totalMistakeCount =
+        math.max(0, _parseJsonInt(json['totalMistakeCount']) ?? 0);
+
+    return LearnSessionEngine._restored(
+      totalInitialWords: totalInitialWords,
+      queue: restoredQueue,
+      completedWords: completedWords,
+      masteredWords: masteredWords,
+      totalMistakeCount: totalMistakeCount,
+      onWordCompleted: onWordCompleted,
+      onWordCompletionReverted: onWordCompletionReverted,
+      onWordMastered: onWordMastered,
+      minInterleaveGap: minInterleaveGap,
+      maxInterleaveGap: maxInterleaveGap,
+      random: random,
+    );
+  }
 }
 
 // =============================================================================
@@ -917,6 +1110,16 @@ enum ReviewCardStage {
   final String label;
 
   bool get isRescue => this != ReviewCardStage.initialRecognize;
+
+  static ReviewCardStage? fromName(String? raw) {
+    return switch (raw?.trim()) {
+      'initialRecognize' => ReviewCardStage.initialRecognize,
+      'rescueStage1' => ReviewCardStage.rescueStage1,
+      'rescueStage2' => ReviewCardStage.rescueStage2,
+      'rescueStage3' => ReviewCardStage.rescueStage3,
+      _ => null,
+    };
+  }
 }
 
 /// Compatibility enum kept until Round 2 migrates `ReviewScreen` to [ReviewCardStage].
@@ -962,6 +1165,14 @@ class ReviewSessionItem {
       attemptCount: attemptCount ?? this.attemptCount,
     );
   }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'wordId': word.id,
+        'stage': stage.name,
+        if (triggerRating != null) 'triggerRating': triggerRating!.name,
+        'attemptCount': attemptCount,
+        'progress': progress.toMap(),
+      };
 }
 
 /// Snapshot of the mandatory detail-view state inside [ReviewSessionEngine].
@@ -1058,6 +1269,34 @@ class ReviewSessionEngine {
               ),
             )
             .toList(growable: true);
+
+  ReviewSessionEngine._restored({
+    required int totalInitialWords,
+    required List<ReviewSessionItem> queue,
+    required Set<int> ratedWordIds,
+    required Set<int> completedWordIds,
+    required Set<int> slashedWordIds,
+    required List<WordEntry> completedWords,
+    required List<WordEntry> slashedWords,
+    this.onReviewRated,
+    this.minRescueGap = 9,
+    this.maxRescueGap = 10,
+    this.minStage3Gap = 11,
+    this.maxStage3Gap = 12,
+    math.Random? random,
+  })  : assert(minRescueGap >= 1),
+        assert(maxRescueGap >= minRescueGap),
+        assert(minStage3Gap >= 1),
+        assert(maxStage3Gap >= minStage3Gap),
+        _random = random ?? math.Random(),
+        _totalInitialWords = totalInitialWords < 0 ? 0 : totalInitialWords,
+        _queue = List<ReviewSessionItem>.of(queue) {
+    _ratedWordIds.addAll(ratedWordIds);
+    _completedWordIds.addAll(completedWordIds);
+    _slashedWordIds.addAll(slashedWordIds);
+    _completedWords.addAll(completedWords);
+    _slashedWords.addAll(slashedWords);
+  }
 
   final void Function(WordEntry word, ReviewScheduleOutcome outcome)?
       onReviewRated;
@@ -1415,6 +1654,213 @@ class ReviewSessionEngine {
       shouldShowDetailCard: false,
     );
   }
+
+  /// Serializes the active review session state (queue order, per-item stage,
+  /// rescue trigger rating, progress snapshot, completed/slashed/rated word IDs,
+  /// and optional [bookId] / [dateKey]).
+  Map<String, dynamic> toJson({
+    String? bookId,
+    String? dateKey,
+  }) {
+    return <String, dynamic>{
+      'version': 1,
+      'bookId': ?bookId,
+      'dateKey': ?dateKey,
+      'totalInitialWords': _totalInitialWords,
+      'queue': _queue.map((item) => item.toJson()).toList(growable: false),
+      'ratedWordIds': _ratedWordIds.toList(growable: false),
+      'completedWordIds':
+          _completedWords.map((w) => w.id).toList(growable: false),
+      'completedWordIdSet': _completedWordIds.toList(growable: false),
+      'slashedWordIds': _slashedWords.map((w) => w.id).toList(growable: false),
+      'completedWordCount': _completedWordIds.length,
+    };
+  }
+
+  /// Collects all unique `wordId`s referenced by a serialized Review snapshot
+  /// so callers can batch-resolve [WordEntry] objects from storage.
+  static Set<int> extractWordIdsFromJson(Map<String, dynamic> json) {
+    final ids = <int>{};
+    final rawQueue = json['queue'];
+    if (rawQueue is List) {
+      for (final rawItem in rawQueue) {
+        if (rawItem is Map) {
+          final id = _parseJsonInt(rawItem['wordId']);
+          if (id != null) ids.add(id);
+        }
+      }
+    }
+    for (final key in const [
+      'completedWordIds',
+      'slashedWordIds',
+      'ratedWordIds',
+      'completedWordIdSet',
+    ]) {
+      final rawList = json[key];
+      if (rawList is List) {
+        for (final entry in rawList) {
+          final id = _parseJsonInt(entry);
+          if (id != null) ids.add(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  /// Restores a [ReviewSessionEngine] from [json] using pre-resolved [wordsById]
+  /// (and optional [progressById] fallback if an item omits embedded progress).
+  ///
+  /// Returns `null` if the payload is malformed, fails [expectedDateKey] or
+  /// [expectedBookId] checks, has an empty queue (unless [allowEmptyQueue] is
+  /// `true`), or references any missing word/progress entry.
+  static ReviewSessionEngine? fromJson(
+    Map<String, dynamic> json, {
+    required Map<int, WordEntry> wordsById,
+    Map<int, WordProgress>? progressById,
+    String? expectedBookId,
+    String? expectedDateKey,
+    bool allowEmptyQueue = false,
+    void Function(WordEntry word, ReviewScheduleOutcome outcome)? onReviewRated,
+    int minRescueGap = 9,
+    int maxRescueGap = 10,
+    int minStage3Gap = 11,
+    int maxStage3Gap = 12,
+    math.Random? random,
+  }) {
+    if (expectedDateKey != null) {
+      final storedDate = (json['dateKey'] as String?)?.trim() ?? '';
+      if (storedDate != expectedDateKey) return null;
+    }
+    if (expectedBookId != null) {
+      final storedBook = (json['bookId'] as String?)?.trim() ?? '';
+      if (storedBook.isNotEmpty && storedBook != expectedBookId) return null;
+    }
+
+    final rawQueue = json['queue'];
+    if (rawQueue is! List) return null;
+
+    final restoredQueue = <ReviewSessionItem>[];
+    for (final rawItem in rawQueue) {
+      if (rawItem is! Map) return null;
+      final wordId = _parseJsonInt(rawItem['wordId']);
+      final stage = ReviewCardStage.fromName(rawItem['stage'] as String?);
+      if (wordId == null || stage == null) return null;
+      final word = wordsById[wordId];
+      if (word == null) return null;
+
+      WordProgress? progress;
+      final rawProgress = rawItem['progress'];
+      if (rawProgress is Map) {
+        progress = WordProgress.fromMap(Map<String, Object?>.from(rawProgress));
+      } else {
+        progress = progressById?[wordId];
+      }
+      if (progress == null) return null;
+
+      final triggerRating =
+          ReviewRating.fromName(rawItem['triggerRating'] as String?);
+      final attemptCount =
+          math.max(0, _parseJsonInt(rawItem['attemptCount']) ?? 0);
+      restoredQueue.add(
+        ReviewSessionItem(
+          word: word,
+          progress: progress,
+          stage: stage,
+          triggerRating: triggerRating,
+          attemptCount: attemptCount,
+        ),
+      );
+    }
+
+    if (!allowEmptyQueue && restoredQueue.isEmpty) {
+      return null;
+    }
+
+    final completedWords = _resolveWordListFromJson(
+      json['completedWordIds'],
+      wordsById,
+    );
+    final slashedWords = _resolveWordListFromJson(
+      json['slashedWordIds'],
+      wordsById,
+    );
+    if (completedWords == null || slashedWords == null) {
+      return null;
+    }
+
+    final slashedWordIds = <int>{for (final w in slashedWords) w.id};
+    final completedWordIds = <int>{
+      for (final w in completedWords) w.id,
+      ...slashedWordIds,
+      ..._parseJsonIntList(json['completedWordIdSet']),
+    };
+    final ratedWordIds = <int>{
+      ..._parseJsonIntList(json['ratedWordIds']),
+      ...completedWordIds,
+      for (final item in restoredQueue)
+        if (item.stage.isRescue) item.word.id,
+    };
+
+    final uniqueWordIds = <int>{
+      for (final item in restoredQueue) item.word.id,
+      ...completedWordIds,
+    };
+    final parsedInitial =
+        _parseJsonInt(json['totalInitialWords']) ?? uniqueWordIds.length;
+    final totalInitialWords = math.max(parsedInitial, uniqueWordIds.length);
+
+    return ReviewSessionEngine._restored(
+      totalInitialWords: totalInitialWords,
+      queue: restoredQueue,
+      ratedWordIds: ratedWordIds,
+      completedWordIds: completedWordIds,
+      slashedWordIds: slashedWordIds,
+      completedWords: completedWords,
+      slashedWords: slashedWords,
+      onReviewRated: onReviewRated,
+      minRescueGap: minRescueGap,
+      maxRescueGap: maxRescueGap,
+      minStage3Gap: minStage3Gap,
+      maxStage3Gap: maxStage3Gap,
+      random: random,
+    );
+  }
+}
+
+int? _parseJsonInt(Object? raw) {
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
+List<int> _parseJsonIntList(Object? raw) {
+  if (raw is! List) return const [];
+  final result = <int>[];
+  for (final item in raw) {
+    final parsed = _parseJsonInt(item);
+    if (parsed != null) result.add(parsed);
+  }
+  return result;
+}
+
+List<WordEntry>? _resolveWordListFromJson(
+  Object? raw,
+  Map<int, WordEntry> wordsById,
+) {
+  if (raw == null) return const [];
+  if (raw is! List) return null;
+  final result = <WordEntry>[];
+  final seen = <int>{};
+  for (final entry in raw) {
+    final id = _parseJsonInt(entry);
+    if (id == null) return null;
+    if (!seen.add(id)) continue;
+    final word = wordsById[id];
+    if (word == null) return null;
+    result.add(word);
+  }
+  return result;
 }
 
 // =============================================================================

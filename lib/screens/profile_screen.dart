@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/user_data_models.dart';
 import '../services/app_update_service.dart';
+import '../services/study_session_persistence.dart';
 import '../services/user_data_backup.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
@@ -235,6 +236,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       final summary =
           await widget.repository.importUserDataBackupJson(jsonContent);
+      await StudySessionPersistence.clearAllSnapshots();
       if (!mounted) return;
       await _loadOverview(silent: true);
       if (!mounted) return;
@@ -456,6 +458,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() => _clearingUserData = true);
     try {
       await widget.repository.clearAllUserData();
+      await StudySessionPersistence.clearAllSnapshots();
       if (!mounted) return;
       await _loadOverview(silent: true);
       if (!mounted) return;
