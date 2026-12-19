@@ -12,13 +12,16 @@ import '../models/user_data_models.dart';
 import '../services/app_update_service.dart';
 import '../services/audio_manager.dart';
 import '../services/study_session_persistence.dart';
+import '../services/theme_pack_manager.dart';
 import '../services/user_data_backup.dart';
 import '../services/vocab_repository.dart';
 import '../services/voice_pack_manager.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
 import '../widgets/app_update_dialog.dart';
+import '../widgets/checkin_celebration_overlay.dart';
 import 'plan_history_screen.dart';
+import 'theme_store_screen.dart';
 
 /// Independent Settings screen hosting all low-frequency preferences, visual &
 /// voice pack selectors, backup/restore utilities, offline dictionary metadata,
@@ -49,9 +52,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadOverview();
+    _initThemePacksAndOverview();
     _loadAppVersion();
     unawaited(VoicePackManager.instance.initialize());
+  }
+
+  Future<void> _initThemePacksAndOverview() async {
+    if (!ThemePackManager.instance.isInitialized) {
+      try {
+        await ThemePackManager.instance.scanAndLoadInstalledPacks();
+      } catch (_) {
+        // Ignore scan errors and proceed with built-in packs.
+      }
+    }
+    if (!mounted) return;
+    await _loadOverview();
   }
 
   Future<void> _loadAppVersion() async {
@@ -198,7 +213,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _handleSelectThemePack(AppThemePack pack) async {
     AppHaptics.selectionClick();
-    AppThemeScope.controllerOf(context).selectPack(pack);
+    final controller = AppThemeScope.controllerOf(context);
+    controller.selectPack(pack);
+    unawaited(
+      ThemePackManager.instance.activatePack(pack, controller: controller),
+    );
     final current = _overview;
     if (current != null && current.themePackId != pack.id) {
       setState(() {
@@ -212,6 +231,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openThemePackSheet() async {
+    final streakDays = (_overview?.currentWeekCheckedInDates.length ?? 0) > 0
+        ? _overview!.currentWeekCheckedInDates.length
+        : 1;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -219,6 +241,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       barrierColor: Colors.black.withValues(alpha: 0.68),
       builder: (_) => _ThemePackPickerSheet(
         onSelectPack: _handleSelectThemePack,
+        onNotify: _showSnack,
+        previewStreakDays: streakDays,
       ),
     );
   }
@@ -608,7 +632,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          '背词界面猫爬架小猫',
+                          '背词界面陪伴挂件',
                           style: TextStyle(
                             color: theme.textPrimary,
                             fontSize: 14,
@@ -1327,20 +1351,178 @@ class _ThemePreviewDots extends StatelessWidget {
   }
 }
 
-class _ThemePackPickerSheet extends StatelessWidget {
+class _ThemePackPickerSheet extends StatefulWidget {
   const _ThemePackPickerSheet({
     required this.onSelectPack,
+    required this.onNotify,
+    required this.previewStreakDays,
   });
 
-  final ValueChanged<AppThemePack> onSelectPack;
+  final Future<void> Function(AppThemePack pack) onSelectPack;
+  final ValueChanged<String> onNotify;
+  final int previewStreakDays;
+
+  @override
+  State<_ThemePackPickerSheet> createState() => _ThemePackPickerSheetState();
+}
+
+class _ThemePackPickerSheetState extends State<_ThemePackPickerSheet> {
+  bool _importing = false;
+  String? _uninstallingId;
+  String? _statusMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!ThemePackManager.instance.isInitialized) {
+      unawaited(
+        ThemePackManager.instance
+            .scanAndLoadInstalledPacks()
+            .catchError((_) => const <AppThemePack>[]),
+      );
+    }
+  }
+
+  void _setFeedback(String message, {bool alsoNotifyParent = false}) {
+    if (mounted) {
+      setState(() => _statusMessage = message);
+    }
+    if (alsoNotifyParent) {
+      widget.onNotify(message);
+    }
+  }
+
+  void _handlePreviewCheckin(AppThemePack activeTheme) {
+    AppHaptics.selectionClick();
+    unawaited(
+      CheckinCelebrationOverlay.show(
+        context,
+        theme: activeTheme,
+        streakDays: widget.previewStreakDays,
+      ),
+    );
+  }
+
+  Future<void> _handleOpenThemeStore() async {
+    AppHaptics.selectionClick();
+    final controller = AppThemeScope.controllerOf(context);
+    final beforeId = controller.currentId;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ThemeStoreScreen(),
+      ),
+    );
+    if (!mounted) return;
+    final afterPack = controller.value;
+    if (afterPack.id != beforeId) {
+      await widget.onSelectPack(afterPack);
+    }
+  }
+
+  Future<void> _handleImportHktPack() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+      _statusMessage = null;
+    });
+    try {
+      PlatformFile? picked;
+      try {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择 .hktpack 主题皮肤包',
+          type: FileType.custom,
+          allowedExtensions: const [ThemePackManager.packFileExtension],
+        );
+      } on PlatformException {
+        picked = await FilePicker.pickFile(
+          dialogTitle: '选择 .hktpack 主题皮肤包',
+          type: FileType.any,
+        );
+      }
+
+      if (picked == null || !mounted) return;
+
+      final bytes = await picked.readAsBytes();
+      final imported =
+          await ThemePackManager.instance.installFromBytes(bytes);
+      if (!mounted) return;
+      await widget.onSelectPack(imported);
+      if (!mounted) return;
+      _setFeedback(
+        '已导入并启用皮肤「${imported.name}」',
+        alsoNotifyParent: true,
+      );
+    } on ThemePackException catch (e) {
+      _setFeedback('导入失败：${e.message}', alsoNotifyParent: true);
+    } catch (_) {
+      _setFeedback(
+        '导入 .hktpack 失败，请确认文件可读且未损坏',
+        alsoNotifyParent: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _importing = false);
+      }
+    }
+  }
+
+  Future<void> _handleUninstallPack(AppThemePack pack) async {
+    if (pack.isBuiltIn || _importing || _uninstallingId != null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (_) => _UninstallThemePackConfirmDialog(packName: pack.name),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final controller = AppThemeScope.controllerOf(context);
+    final wasActive = controller.currentId == pack.id;
+    setState(() => _uninstallingId = pack.id);
+    try {
+      final removed = await ThemePackManager.instance.uninstallPack(
+        pack.id,
+        controller: controller,
+      );
+      if (!mounted) return;
+      if (removed) {
+        if (wasActive) {
+          await widget.onSelectPack(controller.value);
+        }
+        if (!mounted) return;
+        _setFeedback(
+          wasActive
+              ? '已卸载「${pack.name}」，已自动切回默认皮肤'
+              : '已卸载皮肤「${pack.name}」',
+          alsoNotifyParent: true,
+        );
+      } else {
+        _setFeedback('卸载皮肤失败，请重试', alsoNotifyParent: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _uninstallingId = null);
+      }
+    }
+  }
+
+  static String _formatSizeBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
 
   @override
   Widget build(BuildContext context) {
     final activeTheme = AppThemeScope.of(context);
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.82;
 
     return Container(
       key: const Key('theme_pack_picker_sheet'),
+      constraints: BoxConstraints(maxHeight: maxSheetHeight),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -1359,65 +1541,300 @@ class _ThemePackPickerSheet extends StatelessWidget {
         ),
       ),
       padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + bottomInset),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: activeTheme.textMuted.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(99),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
+      child: ListenableBuilder(
+        listenable: ThemePackManager.instance,
+        builder: (context, _) {
+          final manager = ThemePackManager.instance;
+          final availablePacks = manager.availablePacks;
+          final packSizes = manager.installedPackSizes;
+
+          final groupedBySeries = <String, List<AppThemePack>>{};
+          for (final pack in availablePacks) {
+            final trimmedSeries = pack.series.trim();
+            final seriesName = trimmedSeries.isEmpty ? '其他' : trimmedSeries;
+            (groupedBySeries[seriesName] ??= <AppThemePack>[]).add(pack);
+          }
+          final seriesEntries = groupedBySeries.entries.toList(growable: false);
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
-              const SizedBox(width: 8),
-              Text(
-                '选择主题皮肤',
-                style: TextStyle(
-                  color: activeTheme.textPrimary,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: activeTheme.textMuted.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
                 ),
               ),
-              const Spacer(),
-              TextButton(
-                key: const Key('theme_pack_picker_close_btn'),
-                onPressed: () => Navigator.of(context).pop(),
-                style: TextButton.styleFrom(
-                  foregroundColor: activeTheme.textSecondary,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 34),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const GeminiStarEmblem(size: 16, glowIntensity: 0.85),
+                  const SizedBox(width: 8),
+                  Text(
+                    '选择主题皮肤',
+                    style: TextStyle(
+                      color: activeTheme.textPrimary,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    key: const Key('theme_pack_picker_close_btn'),
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: activeTheme.textSecondary,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      minimumSize: const Size(0, 34),
+                    ),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '点击即刻切换全站配色与氛围，无需重启应用',
+                style: TextStyle(
+                  color: activeTheme.textMuted,
+                  fontSize: 12,
                 ),
-                child: const Text('完成'),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: activeTheme.bgDeep.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: activeTheme.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    _ThemePreviewDots(colors: activeTheme.previewColors),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '当前：${activeTheme.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: activeTheme.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      key: const Key('theme_pack_preview_checkin_btn'),
+                      onPressed: () => _handlePreviewCheckin(activeTheme),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: activeTheme.accentSoft,
+                        side: BorderSide(
+                          color:
+                              activeTheme.borderHighlight.withValues(alpha: 0.7),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(Icons.auto_awesome_rounded, size: 14),
+                      label: const Text(
+                        '预览签到动画',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: activeTheme.accentPrimary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: activeTheme.accentSoft.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(
+                    _statusMessage!,
+                    style: TextStyle(
+                      color: activeTheme.accentSoft,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var s = 0; s < seriesEntries.length; s++) ...[
+                        if (s > 0) const SizedBox(height: 16),
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            left: 2,
+                            right: 2,
+                            bottom: 8,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 4,
+                                height: 13,
+                                decoration: BoxDecoration(
+                                  color: activeTheme.accentPrimary,
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              Text(
+                                seriesEntries[s].key,
+                                style: TextStyle(
+                                  color: activeTheme.textSecondary,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '(${seriesEntries[s].value.length})',
+                                style: TextStyle(
+                                  color: activeTheme.textMuted,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        for (var i = 0;
+                            i < seriesEntries[s].value.length;
+                            i++) ...[
+                          if (i > 0) const SizedBox(height: 10),
+                          Builder(
+                            builder: (context) {
+                              final pack = seriesEntries[s].value[i];
+                              final sizeLabel = pack.isBuiltIn
+                                  ? null
+                                  : _formatSizeBytes(packSizes[pack.id] ?? 0);
+                              return _ThemePackOptionTile(
+                                pack: pack,
+                                selected: pack.id == activeTheme.id,
+                                activeTheme: activeTheme,
+                                sizeLabel: sizeLabel,
+                                uninstalling: _uninstallingId == pack.id,
+                                onTap: () => unawaited(widget.onSelectPack(pack)),
+                                onUninstall: pack.isBuiltIn
+                                    ? null
+                                    : () => _handleUninstallPack(pack),
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const Key('theme_pack_open_store_btn'),
+                      onPressed: _handleOpenThemeStore,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: activeTheme.accentPrimary,
+                        foregroundColor: activeTheme.onAccentPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.storefront_outlined, size: 17),
+                      label: const Text(
+                        '获取更多皮肤',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const Key('theme_pack_import_hktpack_btn'),
+                      onPressed: _importing ? null : _handleImportHktPack,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: activeTheme.textPrimary,
+                        side: BorderSide(
+                          color: activeTheme.borderHighlight
+                              .withValues(alpha: 0.72),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: _importing
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: activeTheme.accentSoft,
+                              ),
+                            )
+                          : const Icon(Icons.inventory_2_outlined, size: 17),
+                      label: const Text(
+                        '本地导入 .hktpack',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '点击即刻切换全站配色与氛围，无需重启应用',
-            style: TextStyle(
-              color: activeTheme.textMuted,
-              fontSize: 12,
-            ),
-          ),
-          const SizedBox(height: 16),
-          for (var i = 0; i < AppThemePacks.builtIn.length; i++) ...[
-            if (i > 0) const SizedBox(height: 12),
-            _ThemePackOptionTile(
-              pack: AppThemePacks.builtIn[i],
-              selected: AppThemePacks.builtIn[i].id == activeTheme.id,
-              activeTheme: activeTheme,
-              onTap: () => onSelectPack(AppThemePacks.builtIn[i]),
-            ),
-          ],
-        ],
+          );
+        },
       ),
     );
   }
@@ -1429,12 +1846,18 @@ class _ThemePackOptionTile extends StatelessWidget {
     required this.selected,
     required this.activeTheme,
     required this.onTap,
+    this.sizeLabel,
+    this.uninstalling = false,
+    this.onUninstall,
   });
 
   final AppThemePack pack;
   final bool selected;
   final AppThemePack activeTheme;
   final VoidCallback onTap;
+  final String? sizeLabel;
+  final bool uninstalling;
+  final VoidCallback? onUninstall;
 
   @override
   Widget build(BuildContext context) {
@@ -1475,7 +1898,7 @@ class _ThemePackOptionTile extends StatelessWidget {
           borderRadius: radius,
           splashColor: pack.accentPrimary.withValues(alpha: 0.18),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             child: Row(
               children: [
                 Container(
@@ -1557,12 +1980,40 @@ class _ThemePackOptionTile extends StatelessWidget {
                                 ),
                               ),
                             ),
+                          ] else if (sizeLabel != null) ...[
+                            const SizedBox(width: 7),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: pack.bgVoid.withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: pack.accentSoft.withValues(alpha: 0.3),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                sizeLabel!,
+                                style: TextStyle(
+                                  color: pack.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           ],
                         ],
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        pack.subtitle,
+                        pack.subtitle.trim().isNotEmpty
+                            ? pack.subtitle
+                            : (pack.description.trim().isNotEmpty
+                                ? pack.description
+                                : 'v${pack.packVersion} 扩展主题皮肤'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1573,7 +2024,35 @@ class _ThemePackOptionTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 10),
+                if (onUninstall != null) ...[
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: Key('theme_pack_uninstall_${pack.id}'),
+                    tooltip: '卸载皮肤',
+                    onPressed: uninstalling ? null : onUninstall,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: uninstalling
+                        ? SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: pack.textSecondary,
+                            ),
+                          )
+                        : Icon(
+                            Icons.delete_outline_rounded,
+                            size: 19,
+                            color: pack.dangerColor.withValues(alpha: 0.86),
+                          ),
+                  ),
+                ],
+                const SizedBox(width: 6),
                 if (selected)
                   Container(
                     key: Key('theme_pack_selected_${pack.id}'),
@@ -1598,6 +2077,84 @@ class _ThemePackOptionTile extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UninstallThemePackConfirmDialog extends StatelessWidget {
+  const _UninstallThemePackConfirmDialog({required this.packName});
+
+  final String packName;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = AppThemeScope.of(context);
+    return Dialog(
+      key: const Key('uninstall_theme_pack_dialog'),
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+        decoration: BoxDecoration(
+          color: theme.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: theme.dangerColor.withValues(alpha: 0.42),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '卸载扩展皮肤？',
+              style: TextStyle(
+                color: theme.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '确认卸载「$packName」并清理其本地资源文件吗？若当前正在使用该皮肤，将自动切回默认皮肤「星穹 Gemini」。',
+              style: TextStyle(
+                color: theme.textSecondary,
+                fontSize: 13,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  style: TextButton.styleFrom(
+                    foregroundColor: theme.textSecondary,
+                  ),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('uninstall_theme_pack_confirm_btn'),
+                  onPressed: () => Navigator.of(context).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: theme.dangerColor,
+                    foregroundColor: theme.textPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: const Text(
+                    '卸载',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

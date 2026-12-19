@@ -9,6 +9,7 @@ import '../services/audio_manager.dart';
 import '../services/vocab_repository.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_haptics.dart';
+import '../widgets/immersive_home_view.dart';
 import '../widgets/offline_dict_sheet.dart';
 import 'learn_screen.dart';
 import 'plan_history_screen.dart';
@@ -180,8 +181,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final theme = AppThemeScope.of(context);
     if (_precachedThemeId != theme.id) {
       _precachedThemeId = theme.id;
-      precacheImage(AssetImage(theme.homeBgOpenPath), context);
-      precacheImage(AssetImage(theme.homeBgBlinkPath), context);
+      if (theme.homeTheme.preset != HomeThemePreset.immersiveFullbleed) {
+        precacheImage(AssetImage(theme.homeBgOpenPath), context);
+        precacheImage(AssetImage(theme.homeBgBlinkPath), context);
+      }
     }
   }
 
@@ -628,6 +631,55 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
 
     final data = _data!;
+    if (theme.homeTheme.preset == HomeThemePreset.immersiveFullbleed) {
+      return GestureDetector(
+        key: const Key('home_pull_down_area'),
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragStart: _handleVerticalDragStart,
+        onVerticalDragUpdate: _handleVerticalDragUpdate,
+        onVerticalDragEnd: _handleVerticalDragEnd,
+        onVerticalDragCancel: () {
+          _pullDownAccum = 0.0;
+          _pullDownTriggered = false;
+        },
+        child: ColoredBox(
+          key: const Key('home_root_backdrop'),
+          color: theme.homeBackdropBase,
+          child: ImmersiveHomeView(
+            theme: ThemeFourModules(
+              coreElements: theme.coreElements,
+              homeTheme: theme.homeTheme,
+              studyWidget: theme.studyWidget,
+              checkinAnimation: theme.checkinAnimation,
+            ),
+            homeTheme: theme.homeTheme,
+            coreElements: theme.coreElements,
+            fallbackHeroImagePath:
+                ThemeImageLoader.isAssetPath(theme.homeBgOpenPath)
+                    ? theme.homeBgOpenPath
+                    : HomeScreen.homeBgOpenAsset,
+            todayCompleted: data.todayLog.newCount,
+            dailyTarget: data.dailyNewGoal,
+            streakDays: data.checkedInStreak,
+            isCheckedInToday: data.isCheckedInToday,
+            mascotBubbleText: _bubbleVisible ? _activeQuote : null,
+            learnTitle: 'Learn',
+            learnSubtitle: '今日待学 ${data.remainingNewTarget} 词',
+            reviewTitle: 'Review',
+            reviewSubtitle: '今日待复习 ${data.effectiveDueReviewCount} 词',
+            planSubtitle: data.activePlan?.content,
+            accentColor: theme.accentSoft,
+            onTapLearn: _openLearnScreen,
+            onTapReview: _openReviewScreen,
+            onTapCheckin: () => widget.onReplayUnboxing(data.isCheckedInToday),
+            onTapBadge: () => widget.onReplayUnboxing(data.isCheckedInToday),
+            onTapPlanDetail: _openPlanEditor,
+            onTapMascot: _handleCatTap,
+          ),
+        ),
+      );
+    }
+
     final padding = MediaQuery.paddingOf(context);
     final topInset = padding.top;
     final bottomInset = padding.bottom;

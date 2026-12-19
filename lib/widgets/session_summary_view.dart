@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/audio_manager.dart';
 import '../theme/app_theme.dart';
+import 'checkin_celebration_overlay.dart';
 import 'hakimi_mascot.dart';
 
 /// Session mode displayed on [SessionSummaryView].
@@ -33,6 +35,9 @@ class SessionSummaryView extends StatefulWidget {
     this.onPlayVoiceLine,
   });
 
+  static const String lastCheckinAnimDatePrefKey =
+      'hakimi_last_checkin_anim_date';
+
   final StudySummaryKind kind;
   final int completedCount;
   final int slashedCount;
@@ -55,7 +60,59 @@ class SessionSummaryView extends StatefulWidget {
 }
 
 class _SessionSummaryViewState extends State<SessionSummaryView> {
+  static bool _checkingDailyCelebration = false;
   bool _hasPlayedInitialVoice = false;
+  bool _hasCheckedCelebration = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeShowDailyCheckinCelebration());
+    });
+  }
+
+  static String _formatTodayDate(DateTime now) {
+    final y = now.year.toString().padLeft(4, '0');
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  Future<void> _maybeShowDailyCheckinCelebration() async {
+    if (!mounted || _hasCheckedCelebration || _checkingDailyCelebration) {
+      return;
+    }
+    _hasCheckedCelebration = true;
+    _checkingDailyCelebration = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final today = _formatTodayDate(DateTime.now());
+      final lastDate =
+          prefs.getString(SessionSummaryView.lastCheckinAnimDatePrefKey);
+      if (lastDate == today) return;
+
+      await prefs.setString(
+        SessionSummaryView.lastCheckinAnimDatePrefKey,
+        today,
+      );
+      if (!mounted) return;
+
+      final theme = AppThemeScope.of(context);
+      unawaited(
+        CheckinCelebrationOverlay.show(
+          context,
+          theme: theme,
+          streakDays: widget.streakDays,
+        ),
+      );
+    } catch (_) {
+      // Ignore storage errors so session completion UI stays resilient.
+    } finally {
+      _checkingDailyCelebration = false;
+    }
+  }
 
   VoiceLine _resolveVoiceLine(AppThemePack theme) {
     return widget.kind == StudySummaryKind.learn

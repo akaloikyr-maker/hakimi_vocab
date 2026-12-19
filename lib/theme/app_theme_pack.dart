@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'theme_four_modules.dart';
 import 'voice_pack.dart';
+
+export 'theme_four_modules.dart';
 
 /// Immutable theme pack describing colors, visual/audio asset slots, and
 /// companion persona copy for HakimiVocab.
@@ -87,6 +90,16 @@ class AppThemePack {
     required this.reviewSummaryHeadline,
     required this.reviewSummaryQuote,
     required this.spellingCompletedSubtitle,
+    // Theme pack metadata & four-module dynamic theme configuration.
+    this.series = '哈基米',
+    this.packVersion = '1.0.0',
+    this.minAppVersion = '0.7.0',
+    this.description = '',
+    this.isBuiltIn = true,
+    this.coreElements = const CoreElementsConfig(),
+    this.homeTheme = const HomeThemeConfig(),
+    this.studyWidget = const StudyWidgetConfig(),
+    this.checkinAnimation = const CheckinAnimationConfig(),
   });
 
   final String id;
@@ -205,6 +218,17 @@ class AppThemePack {
   final String reviewSummaryQuote;
   final String spellingCompletedSubtitle;
 
+  // Theme pack metadata & four-module dynamic theme configuration.
+  final String series;
+  final String packVersion;
+  final String minAppVersion;
+  final String description;
+  final bool isBuiltIn;
+  final CoreElementsConfig coreElements;
+  final HomeThemeConfig homeTheme;
+  final StudyWidgetConfig studyWidget;
+  final CheckinAnimationConfig checkinAnimation;
+
   bool get isDefault => id == AppThemePacks.defaultId;
 
   /// Home-screen Hakimi tap quotes paired 1:1 with canonical IDs
@@ -246,6 +270,485 @@ class AppThemePack {
     }
     final template = planPraiseTemplates[index % planPraiseTemplates.length];
     return template.replaceAll('{plan}', planDisplay);
+  }
+
+  /// Parses a dynamic theme pack from decoded `theme.json` (`schema_version: 1`).
+  ///
+  /// Only `id` and `name` are required; missing colors, assets, copy, or
+  /// modules automatically inherit from [fallback] (defaulting to
+  /// [AppThemePacks.geminiStarry]). Relative asset paths are resolved against
+  /// [baseDir].
+  static AppThemePack fromThemeJson(
+    Map<String, dynamic> json, {
+    required String baseDir,
+    AppThemePack? fallback,
+  }) {
+    final id = ThemeJsonParser.parseString(json['id']);
+    final name = ThemeJsonParser.parseString(json['name']);
+    if (id == null || name == null) {
+      throw const FormatException(
+        'theme.json requires non-empty "id" and "name" fields.',
+      );
+    }
+
+    final baseId = ThemeJsonParser.parseString(
+      ThemeJsonParser.pick(json, const ['base_theme', 'baseTheme', 'extends']),
+    );
+    final base = fallback ??
+        (baseId != null
+            ? AppThemePacks.byId(baseId)
+            : AppThemePacks.geminiStarry);
+
+    final modules = ThemeFourModules.fromJson(
+      json,
+      baseDir: baseDir,
+      fallback: ThemeFourModules(
+        coreElements: base.coreElements,
+        homeTheme: base.homeTheme,
+        studyWidget: base.studyWidget,
+        checkinAnimation: base.checkinAnimation,
+      ),
+    );
+
+    final rawColorsMap = ThemeJsonParser.asMap(
+      ThemeJsonParser.pick(json, const ['colors', 'palette']),
+    );
+    final topColorMap = ThemeJsonParser.parseColorMap(rawColorsMap);
+    final topColorLookup = topColorMap.isEmpty
+        ? null
+        : CoreElementsConfig(paletteOverrides: topColorMap);
+
+    Color pickColor(List<String> keys, Color defaultValue) {
+      return modules.coreElements.colorForAny(keys) ??
+          topColorLookup?.colorForAny(keys) ??
+          defaultValue;
+    }
+
+    Color? pickNullableColor(List<String> keys, Color? defaultValue) {
+      return modules.coreElements.colorForAny(keys) ??
+          topColorLookup?.colorForAny(keys) ??
+          defaultValue;
+    }
+
+    List<Color> pickColorList(
+      List<String> keys,
+      List<Color> defaultValue, {
+      int minLength = 1,
+    }) {
+      final fromTop = ThemeJsonParser.parseColorList(
+        ThemeJsonParser.pick(json, keys),
+      );
+      if (fromTop.length >= minLength) return fromTop;
+      if (rawColorsMap != null) {
+        final fromColors = ThemeJsonParser.parseColorList(
+          ThemeJsonParser.pick(rawColorsMap, keys),
+        );
+        if (fromColors.length >= minLength) return fromColors;
+      }
+      return defaultValue;
+    }
+
+    final assetsMap = ThemeJsonParser.asMap(json['assets']);
+    String? pickOptionalPath(List<String> keys) {
+      if (assetsMap != null) {
+        final fromAssets = ThemeJsonParser.resolvePath(
+          ThemeJsonParser.pick(assetsMap, keys),
+          baseDir: baseDir,
+        );
+        if (fromAssets != null) return fromAssets;
+      }
+      return ThemeJsonParser.resolvePath(
+        ThemeJsonParser.pick(json, keys),
+        baseDir: baseDir,
+      );
+    }
+
+    String pickPath(List<String> keys, String defaultValue) {
+      return pickOptionalPath(keys) ?? defaultValue;
+    }
+
+    final copyMap = ThemeJsonParser.asMap(
+      ThemeJsonParser.pick(json, const ['copy', 'persona']),
+    );
+    String? pickCopyString(List<String> keys) {
+      if (copyMap != null) {
+        final fromCopy = ThemeJsonParser.parseString(
+          ThemeJsonParser.pick(copyMap, keys),
+        );
+        if (fromCopy != null) return fromCopy;
+      }
+      return ThemeJsonParser.parseString(ThemeJsonParser.pick(json, keys));
+    }
+
+    List<String>? pickCopyList(List<String> keys) {
+      if (copyMap != null) {
+        final fromCopy = ThemeJsonParser.parseStringList(
+          ThemeJsonParser.pick(copyMap, keys),
+        );
+        if (fromCopy != null) return fromCopy;
+      }
+      return ThemeJsonParser.parseStringList(ThemeJsonParser.pick(json, keys));
+    }
+
+    final bgVoid = pickColor(const ['bg_void', 'bgVoid'], base.bgVoid);
+    final bgDeep = pickColor(const ['bg_deep', 'bgDeep'], base.bgDeep);
+    final bgIndigo = pickColor(const ['bg_indigo', 'bgIndigo'], base.bgIndigo);
+    final homeBackdropBase = pickColor(
+      const ['home_backdrop_base', 'homeBackdropBase'],
+      base.homeBackdropBase,
+    );
+    final surfaceCard = pickColor(
+      const ['surface_card', 'surfaceCard'],
+      base.surfaceCard,
+    );
+    final surfaceElevated = pickColor(
+      const ['surface_elevated', 'surfaceElevated'],
+      base.surfaceElevated,
+    );
+    final surfaceGlass = pickColor(
+      const ['surface_glass', 'surfaceGlass'],
+      base.surfaceGlass,
+    );
+    final accentPrimary = pickColor(
+      const ['accent_primary', 'accentPrimary', 'primary'],
+      base.accentPrimary,
+    );
+    final accentDeep = pickColor(
+      const ['accent_deep', 'accentDeep'],
+      base.accentDeep,
+    );
+    final accentSoft = pickColor(
+      const ['accent_soft', 'accentSoft'],
+      base.accentSoft,
+    );
+    final accentSecondary = pickColor(
+      const ['accent_secondary', 'accentSecondary', 'secondary'],
+      base.accentSecondary,
+    );
+    final accentTertiary = pickColor(
+      const ['accent_tertiary', 'accentTertiary', 'tertiary'],
+      base.accentTertiary,
+    );
+
+    final explicitPreviewColors = pickColorList(
+      const ['preview_colors', 'previewColors'],
+      const <Color>[],
+      minLength: 2,
+    );
+    final previewColors = explicitPreviewColors.isNotEmpty
+        ? explicitPreviewColors
+        : List<Color>.unmodifiable(<Color>[
+            bgVoid,
+            bgIndigo,
+            accentPrimary,
+            accentSecondary,
+          ]);
+
+    final explicitHomeBgOpen = pickOptionalPath(const [
+      'home_bg_open_path',
+      'homeBgOpenPath',
+      'home_bg_open',
+      'homeBgOpen',
+    ]);
+    final resolvedHomeBgOpen = explicitHomeBgOpen ??
+        modules.homeTheme.heroImagePath ??
+        base.homeBgOpenPath;
+    final explicitHomeBgBlink = pickOptionalPath(const [
+      'home_bg_blink_path',
+      'homeBgBlinkPath',
+      'home_bg_blink',
+      'homeBgBlink',
+    ]);
+    final resolvedHomeBgBlink = explicitHomeBgBlink ??
+        ((explicitHomeBgOpen != null || modules.homeTheme.heroImagePath != null)
+            ? resolvedHomeBgOpen
+            : base.homeBgBlinkPath);
+
+    final resolvedSleepingCat = pickOptionalPath(const [
+          'sleeping_cat_path',
+          'sleepingCatPath',
+          'sleeping_cat',
+          'sleepingCat',
+        ]) ??
+        modules.studyWidget.idleImagePath ??
+        base.sleepingCatPath;
+    final resolvedHissingCat = pickOptionalPath(const [
+          'hissing_cat_path',
+          'hissingCatPath',
+          'hissing_cat',
+          'hissingCat',
+        ]) ??
+        modules.studyWidget.reactImagePath ??
+        base.hissingCatPath;
+
+    return AppThemePack(
+      id: id,
+      name: name,
+      subtitle: ThemeJsonParser.parseString(json['subtitle']) ?? base.subtitle,
+      previewColors: previewColors,
+      bgVoid: bgVoid,
+      bgDeep: bgDeep,
+      bgIndigo: bgIndigo,
+      homeBackdropBase: homeBackdropBase,
+      surfaceCard: surfaceCard,
+      surfaceElevated: surfaceElevated,
+      surfaceGlass: surfaceGlass,
+      accentPrimary: accentPrimary,
+      accentDeep: accentDeep,
+      accentSoft: accentSoft,
+      accentSecondary: accentSecondary,
+      accentTertiary: accentTertiary,
+      onAccentPrimary: pickColor(
+        const ['on_accent_primary', 'onAccentPrimary'],
+        base.onAccentPrimary,
+      ),
+      onAccentSecondary: pickColor(
+        const ['on_accent_secondary', 'onAccentSecondary'],
+        base.onAccentSecondary,
+      ),
+      onAccentTertiary: pickColor(
+        const ['on_accent_tertiary', 'onAccentTertiary'],
+        base.onAccentTertiary,
+      ),
+      textPrimary: pickColor(
+        const ['text_primary', 'textPrimary'],
+        base.textPrimary,
+      ),
+      textSecondary: pickColor(
+        const ['text_secondary', 'textSecondary'],
+        base.textSecondary,
+      ),
+      textMuted: pickColor(const ['text_muted', 'textMuted'], base.textMuted),
+      borderSubtle: pickColor(
+        const ['border_subtle', 'borderSubtle'],
+        base.borderSubtle,
+      ),
+      borderHighlight: pickColor(
+        const ['border_highlight', 'borderHighlight'],
+        base.borderHighlight,
+      ),
+      successColor: pickColor(
+        const ['success_color', 'successColor', 'success'],
+        base.successColor,
+      ),
+      warningColor: pickColor(
+        const ['warning_color', 'warningColor', 'warning'],
+        base.warningColor,
+      ),
+      dangerColor: pickColor(
+        const ['danger_color', 'dangerColor', 'danger'],
+        base.dangerColor,
+      ),
+      homeLearnCardTints: pickColorList(
+        const ['home_learn_card_tints', 'homeLearnCardTints'],
+        base.homeLearnCardTints,
+        minLength: 2,
+      ),
+      homeLearnCardBorder: pickColor(
+        const ['home_learn_card_border', 'homeLearnCardBorder'],
+        base.homeLearnCardBorder,
+      ),
+      homeReviewCardTints: pickColorList(
+        const ['home_review_card_tints', 'homeReviewCardTints'],
+        base.homeReviewCardTints,
+        minLength: 2,
+      ),
+      homeReviewCardBorder: pickColor(
+        const ['home_review_card_border', 'homeReviewCardBorder'],
+        base.homeReviewCardBorder,
+      ),
+      homeBubbleTints: pickColorList(
+        const ['home_bubble_tints', 'homeBubbleTints'],
+        base.homeBubbleTints,
+        minLength: 2,
+      ),
+      homeDrawerTints: pickColorList(
+        const ['home_drawer_tints', 'homeDrawerTints'],
+        base.homeDrawerTints,
+        minLength: 2,
+      ),
+      homeStatsPillBg: pickColor(
+        const ['home_stats_pill_bg', 'homeStatsPillBg'],
+        base.homeStatsPillBg,
+      ),
+      ambientCheckedInGlow: pickColor(
+        const ['ambient_checked_in_glow', 'ambientCheckedInGlow'],
+        base.ambientCheckedInGlow,
+      ),
+      ambientDawnGlow: pickColor(
+        const ['ambient_dawn_glow', 'ambientDawnGlow'],
+        base.ambientDawnGlow,
+      ),
+      ambientNoonGlow: pickColor(
+        const ['ambient_noon_glow', 'ambientNoonGlow'],
+        base.ambientNoonGlow,
+      ),
+      ambientTwilightGlow: pickColor(
+        const ['ambient_twilight_glow', 'ambientTwilightGlow'],
+        base.ambientTwilightGlow,
+      ),
+      ambientMidnightGlow: pickColor(
+        const ['ambient_midnight_glow', 'ambientMidnightGlow'],
+        base.ambientMidnightGlow,
+      ),
+      ambientTwilightSecondaryGlow: pickColor(
+        const [
+          'ambient_twilight_secondary_glow',
+          'ambientTwilightSecondaryGlow',
+        ],
+        base.ambientTwilightSecondaryGlow,
+      ),
+      starFieldColor: pickColor(
+        const ['star_field_color', 'starFieldColor'],
+        base.starFieldColor,
+      ),
+      starEmblemColors: pickColorList(
+        const ['star_emblem_colors', 'starEmblemColors'],
+        base.starEmblemColors,
+        minLength: 2,
+      ),
+      starEmblemGlowColors: pickColorList(
+        const ['star_emblem_glow_colors', 'starEmblemGlowColors'],
+        base.starEmblemGlowColors,
+        minLength: 2,
+      ),
+      waveCalmGlowColors: pickColorList(
+        const ['wave_calm_glow_colors', 'waveCalmGlowColors'],
+        base.waveCalmGlowColors,
+        minLength: 2,
+      ),
+      waveActiveGlowColors: pickColorList(
+        const ['wave_active_glow_colors', 'waveActiveGlowColors'],
+        base.waveActiveGlowColors,
+        minLength: 2,
+      ),
+      waveEnergeticGlowColors: pickColorList(
+        const ['wave_energetic_glow_colors', 'waveEnergeticGlowColors'],
+        base.waveEnergeticGlowColors,
+        minLength: 2,
+      ),
+      waveCalmCoreColors: pickColorList(
+        const ['wave_calm_core_colors', 'waveCalmCoreColors'],
+        base.waveCalmCoreColors,
+        minLength: 2,
+      ),
+      waveActiveCoreColors: pickColorList(
+        const ['wave_active_core_colors', 'waveActiveCoreColors'],
+        base.waveActiveCoreColors,
+        minLength: 2,
+      ),
+      waveEnergeticCoreColors: pickColorList(
+        const ['wave_energetic_core_colors', 'waveEnergeticCoreColors'],
+        base.waveEnergeticCoreColors,
+        minLength: 2,
+      ),
+      homeArtworkTint: pickNullableColor(
+        const ['home_artwork_tint', 'homeArtworkTint'],
+        base.homeArtworkTint,
+      ),
+      homeBgOpenPath: resolvedHomeBgOpen,
+      homeBgBlinkPath: resolvedHomeBgBlink,
+      mascotIdlePath: pickPath(
+        const ['mascot_idle_path', 'mascotIdlePath', 'mascot_idle'],
+        base.mascotIdlePath,
+      ),
+      mascotEdgePeekPath: pickPath(
+        const [
+          'mascot_edge_peek_path',
+          'mascotEdgePeekPath',
+          'mascot_edge_peek',
+        ],
+        base.mascotEdgePeekPath,
+      ),
+      mascotBoxPeekPath: pickPath(
+        const ['mascot_box_peek_path', 'mascotBoxPeekPath', 'mascot_box_peek'],
+        base.mascotBoxPeekPath,
+      ),
+      mascotBoxStarPath: pickPath(
+        const ['mascot_box_star_path', 'mascotBoxStarPath', 'mascot_box_star'],
+        base.mascotBoxStarPath,
+      ),
+      mascotBoxCheerPath: pickPath(
+        const [
+          'mascot_box_cheer_path',
+          'mascotBoxCheerPath',
+          'mascot_box_cheer',
+        ],
+        base.mascotBoxCheerPath,
+      ),
+      boxClosedPath: pickPath(
+        const ['box_closed_path', 'boxClosedPath', 'box_closed'],
+        base.boxClosedPath,
+      ),
+      sleepingCatPath: resolvedSleepingCat,
+      hissingCatPath: resolvedHissingCat,
+      hissAudioPath: pickPath(
+        const ['hiss_audio_path', 'hissAudioPath', 'hiss_audio'],
+        base.hissAudioPath,
+      ),
+      homeTapAudioPath: pickPath(
+        const ['home_tap_audio_path', 'homeTapAudioPath', 'home_tap_audio'],
+        base.homeTapAudioPath,
+      ),
+      companionName: pickCopyString(
+            const ['companion_name', 'companionName'],
+          ) ??
+          modules.studyWidget.name ??
+          base.companionName,
+      homeTapQuotes: modules.homeTheme.tapQuotes ??
+          pickCopyList(const ['home_tap_quotes', 'homeTapQuotes']) ??
+          base.homeTapQuotes,
+      catHissLines: modules.studyWidget.tapQuotes ??
+          pickCopyList(const ['cat_hiss_lines', 'catHissLines']) ??
+          base.catHissLines,
+      planPraiseTemplates: pickCopyList(
+            const ['plan_praise_templates', 'planPraiseTemplates'],
+          ) ??
+          base.planPraiseTemplates,
+      learnSummaryHeadline: pickCopyString(
+            const ['learn_summary_headline', 'learnSummaryHeadline'],
+          ) ??
+          base.learnSummaryHeadline,
+      learnSummaryQuote: pickCopyString(
+            const ['learn_summary_quote', 'learnSummaryQuote'],
+          ) ??
+          base.learnSummaryQuote,
+      reviewSummaryHeadline: pickCopyString(
+            const ['review_summary_headline', 'reviewSummaryHeadline'],
+          ) ??
+          base.reviewSummaryHeadline,
+      reviewSummaryQuote: pickCopyString(
+            const ['review_summary_quote', 'reviewSummaryQuote'],
+          ) ??
+          base.reviewSummaryQuote,
+      spellingCompletedSubtitle: pickCopyString(
+            const ['spelling_completed_subtitle', 'spellingCompletedSubtitle'],
+          ) ??
+          base.spellingCompletedSubtitle,
+      series: ThemeJsonParser.parseString(json['series']) ?? base.series,
+      packVersion: ThemeJsonParser.parseString(
+            ThemeJsonParser.pick(json, const [
+              'pack_version',
+              'packVersion',
+              'version',
+            ]),
+          ) ??
+          base.packVersion,
+      minAppVersion: ThemeJsonParser.parseString(
+            ThemeJsonParser.pick(json, const [
+              'min_app_version',
+              'minAppVersion',
+            ]),
+          ) ??
+          base.minAppVersion,
+      description:
+          ThemeJsonParser.parseString(json['description']) ?? base.description,
+      isBuiltIn: false,
+      coreElements: modules.coreElements,
+      homeTheme: modules.homeTheme,
+      studyWidget: modules.studyWidget,
+      checkinAnimation: modules.checkinAnimation,
+    );
   }
 }
 
@@ -385,6 +888,10 @@ abstract final class AppThemePacks {
     reviewSummaryHeadline: '本轮复习已巩固',
     reviewSummaryQuote: AppThemePack.defaultReviewSummaryQuote,
     spellingCompletedSubtitle: '每一个字母都稳稳敲进星轨里啦！',
+    series: '哈基米',
+    checkinAnimation: CheckinAnimationConfig(
+      preset: CheckinAnimationPreset.starlightBurst,
+    ),
   );
 
   /// Warm charcoal-brown & amber-gold night-reading theme.
@@ -516,6 +1023,10 @@ abstract final class AppThemePacks {
     reviewSummaryHeadline: '本轮复习已巩固',
     reviewSummaryQuote: AppThemePack.defaultReviewSummaryQuote,
     spellingCompletedSubtitle: '每一个字母都稳稳落在暖夜星轨里啦！',
+    series: '哈基米',
+    checkinAnimation: CheckinAnimationConfig(
+      preset: CheckinAnimationPreset.warmGlow,
+    ),
   );
 
   /// All built-in theme packs in display order.
@@ -524,10 +1035,47 @@ abstract final class AppThemePacks {
     obsidianAmber,
   ];
 
-  /// Resolves a theme pack by [id], falling back safely to [geminiStarry].
+  static List<AppThemePack> _extensionPacks = const <AppThemePack>[];
+
+  /// Locally installed extension theme packs registered by [ThemePackManager].
+  static List<AppThemePack> get extensionPacks => _extensionPacks;
+
+  /// Combined list of built-in and scanned extension theme packs.
+  static List<AppThemePack> get all => List<AppThemePack>.unmodifiable([
+        ...builtIn,
+        ..._extensionPacks,
+      ]);
+
+  /// Synchronizes the in-memory extension theme pack registry after scanning.
+  static void setExtensionPacks(Iterable<AppThemePack> packs) {
+    final builtInIds = <String>{for (final pack in builtIn) pack.id};
+    final seenIds = <String>{};
+    final next = <AppThemePack>[];
+    for (final pack in packs) {
+      final normalized = pack.id.trim().toLowerCase();
+      if (normalized.isEmpty ||
+          builtInIds.contains(normalized) ||
+          !seenIds.add(normalized)) {
+        continue;
+      }
+      next.add(pack);
+    }
+    _extensionPacks = List<AppThemePack>.unmodifiable(next);
+  }
+
+  /// Resolves a theme pack by [id] across built-in and scanned extension packs,
+  /// falling back safely to [geminiStarry].
   static AppThemePack byId(String? id) {
     final normalized = id?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) {
+      return geminiStarry;
+    }
     for (final pack in builtIn) {
+      if (pack.id == normalized) {
+        return pack;
+      }
+    }
+    for (final pack in _extensionPacks) {
       if (pack.id == normalized) {
         return pack;
       }
@@ -535,7 +1083,8 @@ abstract final class AppThemePacks {
     return geminiStarry;
   }
 
-  /// Normalizes any raw theme pack ID to a guaranteed valid built-in ID.
+  /// Normalizes any raw theme pack ID against available built-in + scanned
+  /// extension packs, falling back to [defaultId] when absent.
   static String normalizeId(String? id) => byId(id).id;
 }
 
@@ -549,7 +1098,7 @@ class AppThemeController extends ValueNotifier<AppThemePack> {
   String get currentId => value.id;
 
   void selectPack(AppThemePack pack) {
-    if (value.id == pack.id) return;
+    if (identical(value, pack)) return;
     value = pack;
   }
 

@@ -55,6 +55,10 @@ scripts/raw_data/
 *.hkvpack
 scripts/raw_data/voices/
 
+# Local theme packs and raw theme artwork assets (never commit to Git)
+*.hktpack
+scripts/raw_data/themes/
+
 # Android signing secrets (never commit keystores or passwords)
 *.jks
 **/*.jks

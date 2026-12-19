@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/main_shell.dart';
+import 'services/theme_pack_manager.dart';
 import 'services/vocab_repository.dart';
 import 'services/voice_pack_manager.dart';
 import 'theme/app_theme.dart';
@@ -48,6 +49,7 @@ class _HakimiVocabAppState extends State<HakimiVocabApp> {
     _repository = widget.repository ?? SqliteVocabRepository();
     _ownsThemeController = widget.themeController == null;
     _themeController = widget.themeController ?? AppThemeController();
+    ThemePackManager.instance.bindThemeController(_themeController);
     _themeController.addListener(_syncSystemUiStyle);
     _syncPersistedThemePack();
     unawaited(VoicePackManager.instance.initialize());
@@ -67,6 +69,7 @@ class _HakimiVocabAppState extends State<HakimiVocabApp> {
       }
       _ownsThemeController = widget.themeController == null;
       _themeController = widget.themeController ?? AppThemeController();
+      ThemePackManager.instance.bindThemeController(_themeController);
       _themeController.addListener(_syncSystemUiStyle);
       _syncSystemUiStyle();
     }
@@ -94,11 +97,21 @@ class _HakimiVocabAppState extends State<HakimiVocabApp> {
 
   Future<void> _syncPersistedThemePack() async {
     try {
+      await ThemePackManager.instance.scanAndLoadInstalledPacks();
+    } catch (_) {
+      // Silently fall back to built-in packs if scanning fails at startup.
+    }
+    if (!mounted) return;
+    try {
       final persistedId = await _repository.getThemePackId();
       if (!mounted) return;
-      _themeController.selectById(persistedId);
+      final resolved = ThemePackManager.instance.resolvePackById(persistedId);
+      _themeController.selectPack(resolved);
     } catch (_) {
       // Fall back to default theme pack if storage lookup fails.
+      if (mounted) {
+        _themeController.resetToDefault();
+      }
     }
   }
 
